@@ -1,0 +1,14 @@
+[package]
+name = "rebol64"
+version = "0.1.0"
+edition = "2021"
+description = "A 100% REBOL v2 compatible interpreter written in Rust"
+license = "Apache-2.0"
+
+[[bin]]
+name = "rebol"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
