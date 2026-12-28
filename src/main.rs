@@ -1,8 +1,13 @@
+use rebol64::{format, reader, value};
 use std::env;
 use std::io::{self, BufRead, Write};
 
 fn print_banner() {
     println!("Rebol64 — REBOL v2 compatible interpreter (Rust) 0.1.0");
+}
+
+fn eval_source(src: &str) -> Result<Vec<value::Value>, String> {
+    reader::load(src)
 }
 
 fn main() {
@@ -35,13 +40,13 @@ fn main() {
     }
 
     if let Some(c) = code {
-        println!("{c}");
+        run_source(&c);
         return;
     }
 
     if let Some(path) = script {
         match std::fs::read_to_string(&path) {
-            Ok(src) => println!("{src}"),
+            Ok(src) => run_source(&src),
             Err(e) => {
                 eprintln!("Cannot read script {path}: {e}");
                 std::process::exit(1);
@@ -50,24 +55,34 @@ fn main() {
         return;
     }
 
-    // REPL stub: echo until the evaluator lands in M1/M2.
     let stdin = io::stdin();
+    let mut buf = String::new();
     loop {
         print!(">> ");
         let _ = io::stdout().flush();
-        let mut line = String::new();
-        match stdin.lock().read_line(&mut line) {
+        buf.clear();
+        match stdin.lock().read_line(&mut buf) {
             Ok(0) => break,
             Ok(_) => {
-                let t = line.trim();
+                let t = buf.trim();
                 if t == "quit" || t == "halt" {
                     break;
                 }
                 if !t.is_empty() {
-                    println!("{t}");
+                    run_source(t);
                 }
             }
             Err(_) => break,
         }
+    }
+}
+
+fn run_source(src: &str) {
+    match eval_source(src) {
+        Ok(vals) => {
+            let block = value::Value::block(vals);
+            println!("{}", format::mold(&block));
+        }
+        Err(e) => eprintln!("** Script error: {e}"),
     }
 }

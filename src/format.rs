@@ -1,0 +1,133 @@
+use crate::value::{Date, PathElem, Value};
+
+pub fn mold(v: &Value) -> String {
+    match v {
+        Value::None => "none".to_string(),
+        Value::Unset => "unset!".to_string(),
+        Value::Logic(b) => b.to_string(),
+        Value::Integer(i) => i.to_string(),
+        Value::Decimal(f) => fmt_decimal(*f),
+        Value::Percent(f) => format!("{}%", trim_decimal(fmt_decimal(f * 100.0))),
+        Value::Money(f) => format!("${}", fmt_decimal(*f)),
+        Value::Char(c) => format!("#\"{}\"", escape_char(*c)),
+        Value::String(s) => format!("\"{}\"", escape_str(s)),
+        Value::Word(w) => w.to_string(),
+        Value::LitWord(w) => format!("'{w}"),
+        Value::SetWord(w) => format!("{w}:"),
+        Value::GetWord(w) => format!(":{w}"),
+        Value::Refinement(r) => format!("/{r}"),
+        Value::Path(elems) => {
+            let parts: Vec<String> = elems
+                .iter()
+                .map(|e| match e {
+                    PathElem::Word(w) => w.to_string(),
+                    PathElem::Integer(i) => i.to_string(),
+                })
+                .collect();
+            parts.join("/")
+        }
+        Value::Block(items) => mold_series(items, "[", "]"),
+        Value::Paren(items) => mold_series(items, "(", ")"),
+        Value::Issue(s) => format!("#{s}"),
+        Value::Pair(x, y) => format!("{x}x{y}"),
+        Value::Time(t) => fmt_time(*t),
+        Value::Date(d) => fmt_date(d),
+        Value::Email(s) => s.to_string(),
+        Value::Url(s) => s.to_string(),
+        Value::File(s) => format!("%{s}"),
+        Value::Tag(s) => format!("<{s}>"),
+        Value::Binary(b) => {
+            let hex: String = b.iter().map(|byte| format!("{byte:02X}")).collect();
+            format!("#{{{hex}}}")
+        }
+    }
+}
+
+pub fn form(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.to_string(),
+        Value::Block(items) => items
+            .iter()
+            .map(form)
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => mold(other),
+    }
+}
+
+fn mold_series(items: &[Value], open: &str, close: &str) -> String {
+    let inner: Vec<String> = items.iter().map(mold).collect();
+    format!("{}{}{}", open, inner.join(" "), close)
+}
+
+fn trim_decimal(s: String) -> String {
+    s.strip_suffix(".0").unwrap_or(&s).to_string()
+}
+
+pub fn fmt_decimal(f: f64) -> String {
+    if f.is_nan() {
+        return "nan".to_string();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    let s = format!("{f}");
+    if s.contains('.') || s.contains('e') || s.contains('E') {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
+fn fmt_time(t: f64) -> String {
+    let neg = t < 0.0;
+    let t = t.abs();
+    let h = (t / 3600.0).floor() as u64;
+    let m = ((t % 3600.0) / 60.0).floor() as u64;
+    let s = t % 60.0;
+    let base = if s.fract() == 0.0 {
+        format!("{h}:{m:02}:{s:02.0}")
+    } else {
+        format!("{h}:{m:02}:{}", fmt_decimal(s))
+    };
+    if h == 0 && m == 0 && !neg {
+        base.trim_start_matches("0:").to_string()
+    } else {
+        base
+    }
+}
+
+fn fmt_date(d: &Date) -> String {
+    const MONTHS: &[&str] = &[
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mon = MONTHS
+        .get((d.month as usize).saturating_sub(1))
+        .copied()
+        .unwrap_or("???");
+    let mut s = format!("{}-{mon}-{}", d.day, d.year);
+    if let Some(t) = d.time {
+        s.push('/');
+        s.push_str(&fmt_time(t));
+    }
+    if let Some(tz) = d.tz {
+        s.push_str(&format!("{tz:+}"));
+    }
+    s
+}
+
+fn escape_char(c: char) -> String {
+    match c {
+        '\n' => "^/".to_string(),
+        '\t' => "^-".to_string(),
+        '\r' => "^M".to_string(),
+        '"' => "^\"".to_string(),
+        '^' => "^^".to_string(),
+        c if (c as u32) < 32 => format!("^{}", (b'A' + c as u8 - 1) as char),
+        c => c.to_string(),
+    }
+}
+
+fn escape_str(s: &str) -> String {
+    s.chars().map(escape_char).collect()
+}
