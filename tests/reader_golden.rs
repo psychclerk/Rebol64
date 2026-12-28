@@ -56,6 +56,26 @@ fn scalar_literals() {
 }
 
 #[test]
+fn time_and_decimal_mold() {
+    assert_eq!(roundtrip("0:00:30"), "[0:00:30]");
+    assert_eq!(roundtrip("10:30"), "[10:30:00]");
+    assert_eq!(roundtrip("1.0 / 3.0"), "[1.0 / 3.0]");
+}
+
+#[test]
+fn decimal_precision_matches_rebol() {
+    assert_eq!(roundtrip("0.1 + 0.2"), "[0.1 + 0.2]");
+    assert_eq!(format::mold(&Value::Decimal(1.0 / 3.0)), "0.333333333333333");
+    assert_eq!(format::mold(&Value::Decimal(100.0)), "100.0");
+    assert_eq!(format::mold(&Value::Decimal(1.5)), "1.5");
+}
+
+#[test]
+fn bare_slash_is_word() {
+    assert_eq!(roundtrip("a / b"), "[a / b]");
+}
+
+#[test]
 fn comments_ignored() {
     assert_eq!(roundtrip("a ; comment\nb"), "[a b]");
 }

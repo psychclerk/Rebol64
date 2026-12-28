@@ -71,12 +71,27 @@ pub fn fmt_decimal(f: f64) -> String {
     if f.is_infinite() {
         return if f > 0.0 { "inf" } else { "-inf" }.to_string();
     }
-    let s = format!("{f}");
-    if s.contains('.') || s.contains('e') || s.contains('E') {
-        s
-    } else {
-        format!("{s}.0")
+    if f != 0.0 && (f.abs() >= 1e15 || f.abs() < 1e-6) {
+        return fmt_exponent(f);
     }
+    let s = format!("{f:.15}");
+    let s = s.trim_end_matches('0').to_string();
+    let s = s.strip_suffix('.').map(|x| format!("{x}.0")).unwrap_or(s);
+    s
+}
+
+fn fmt_exponent(f: f64) -> String {
+    let s = format!("{f:e}");
+    let (mant, exp) = s.split_once('e').unwrap();
+    let (sign, digits) = if let Some(d) = exp.strip_prefix('-') {
+        ("-", d)
+    } else if let Some(d) = exp.strip_prefix('+') {
+        ("+", d)
+    } else {
+        ("+", exp)
+    };
+    let mant = mant.strip_suffix(".0").unwrap_or(mant);
+    format!("{mant}e{sign}{:02}", digits.parse::<u32>().unwrap_or(0))
 }
 
 fn fmt_time(t: f64) -> String {
@@ -90,8 +105,8 @@ fn fmt_time(t: f64) -> String {
     } else {
         format!("{h}:{m:02}:{}", fmt_decimal(s))
     };
-    if h == 0 && m == 0 && !neg {
-        base.trim_start_matches("0:").to_string()
+    if neg {
+        format!("-{base}")
     } else {
         base
     }

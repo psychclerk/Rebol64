@@ -145,6 +145,9 @@ impl Reader {
     }
 
     fn classify_word(&mut self, w: &str) -> Result<Value, String> {
+        if w == "/" {
+            return Ok(Value::Word(Rc::from(w)));
+        }
         if let Some(rest) = w.strip_prefix('/') {
             let mut elems = Vec::new();
             let first = self.finish_path_elem(rest)?;
