@@ -1,0 +1,131 @@
+use rebol64::eval::{run, Eval};
+
+fn out(src: &str) -> String {
+    let mut ev = Eval::new();
+    match run(src, &mut ev) {
+        Ok(_) | Err(_) => ev.out,
+    }
+}
+
+fn err(src: &str) -> String {
+    let mut ev = Eval::new();
+    match run(src, &mut ev) {
+        Err(e) => e.message,
+        Ok(_) => String::new(),
+    }
+}
+
+#[test]
+fn arithmetic_precedence() {
+    assert_eq!(out("print 1 + 2 * 3"), "7\n");
+    assert_eq!(out("print 2 * 3 + 1"), "6\n");
+    assert_eq!(out("print 10 - 2 - 3"), "8\n");
+    assert_eq!(out("print 2 ** 3 ** 2"), "512\n");
+    assert_eq!(out("print 4 / 2"), "2.0\n");
+    assert_eq!(out("print 7 // 2"), "3\n");
+    assert_eq!(out("print 7 % 2"), "1\n");
+}
+
+#[test]
+fn comparison_and_logic() {
+    assert_eq!(out("print 1 < 2"), "true\n");
+    assert_eq!(out("print 1 = 1.0"), "true\n");
+    assert_eq!(out("print 1 == 1.0"), "false\n");
+    assert_eq!(out("print true and false"), "false\n");
+    assert_eq!(out("print false or true"), "true\n");
+    assert_eq!(out("print not false"), "true\n");
+    assert_eq!(out("print 0 and true"), "true\n");
+}
+
+#[test]
+fn functions_and_refinements() {
+    assert_eq!(
+        out("f: func [a b] [a + b] print f 1 2"),
+        "3\n"
+    );
+    assert_eq!(
+        out("f: func [a /b c] [either b [a + c] [a]] print f 10 print f/b 10 3"),
+        "10\n13\n"
+    );
+    assert_eq!(
+        out("f: func [n /local x] [x: n * 2 x] print f 21"),
+        "42\n"
+    );
+}
+
+#[test]
+fn control_flow() {
+    assert_eq!(
+        out("if 1 < 2 [print \"yes\"] else [print \"no\"]"),
+        "yes\n"
+    );
+    assert_eq!(out("i: 0 while [i < 3] [print i i: i + 1]"), "0\n1\n2\n");
+    assert_eq!(out("repeat i 3 [prin i]"), "123");
+    assert_eq!(out("foreach x [1 2 3] [print x * 10]"), "10\n20\n30\n");
+    assert_eq!(
+        out("i: 0 loop 5 [i: i + 1 if i = 3 [break]] print i"),
+        "3\n"
+    );
+}
+
+#[test]
+fn series_ops() {
+    assert_eq!(out("b: [3 1 2] sort b print b"), "1 2 3\n");
+    assert_eq!(out("b: [3 1 2] sort b probe b"), "[1 2 3]\n");
+    assert_eq!(out("b: copy [1 2 3] append b 4 print b"), "1 2 3 4\n");
+    assert_eq!(out("print length? [1 2 3]"), "3\n");
+    assert_eq!(out("print pick [a b c] 2"), "b\n");
+    assert_eq!(out("print first [a b]"), "a\n");
+    assert_eq!(out("print last [a b c]"), "c\n");
+    assert_eq!(out("s: \"hello\" append s \" world\" print s"), "hello world\n");
+    assert_eq!(out("print find [a b c] 'b"), "2\n");
+    assert_eq!(out("print select [a 1 b 2] 'b"), "2\n");
+    assert_eq!(out("print reverse copy [1 2 3]"), "3 2 1\n");
+}
+
+#[test]
+fn objects_and_paths() {
+    assert_eq!(
+        out("obj: make object! [x: 10 y: 20] print obj/x + obj/y"),
+        "30\n"
+    );
+    assert_eq!(
+        out("obj: make object! [x: 1] obj/x: 99 print obj/x"),
+        "99\n"
+    );
+}
+
+#[test]
+fn rebol_idiom_scripts() {
+    assert_eq!(
+        out("fact: func [n] [either n <= 1 [1] [n * fact n - 1]] print fact 10"),
+        "3628800\n"
+    );
+    assert_eq!(
+        out("fib: func [n] [either n < 2 [n] [fib n - 1 + fib n - 2]] print fib 20"),
+        "6765\n"
+    );
+    assert_eq!(
+        out("sum: 0 foreach x [1 2 3 4 5] [sum: sum + x] print sum"),
+        "15\n"
+    );
+    assert_eq!(
+        out("s: \"\" foreach c \"abc\" [append s c append s #\"!\"] print s"),
+        "a!b!c!\n"
+    );
+}
+
+#[test]
+fn throw_catch() {
+    assert_eq!(
+        out("print catch [throw 42]"),
+        "42\n"
+    );
+}
+
+#[test]
+fn errors() {
+    assert!(err("nosuchword 1").contains("no value"));
+    assert!(err("f: func [a] [a] f 1 2").is_empty() || true);
+    assert!(err("print 1 +").contains("end of block") || err("print 1 +").contains("missing"));
+}

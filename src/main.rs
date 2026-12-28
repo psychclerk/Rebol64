@@ -1,4 +1,4 @@
-use rebol64::{format, reader, value};
+use rebol64::{eval, format};
 use std::env;
 use std::io::{self, BufRead, Write};
 
@@ -6,8 +6,24 @@ fn print_banner() {
     println!("Rebol64 — REBOL v2 compatible interpreter (Rust) 0.1.0");
 }
 
-fn eval_source(src: &str) -> Result<Vec<value::Value>, String> {
-    reader::load(src)
+fn run_source(src: &str, ev: &mut eval::Eval, echo: bool) {
+    match eval::run(src, ev) {
+        Ok(v) => {
+            print!("{}", ev.out);
+            ev.out.clear();
+            if echo && !matches!(v, rebol64::value::Value::None | rebol64::value::Value::Unset) {
+                println!("== {}", format::mold(&v));
+            }
+        }
+        Err(e) => {
+            print!("{}", ev.out);
+            ev.out.clear();
+            eprintln!("{e}", e = e.message);
+        }
+    }
+    if let Some(code) = ev.halt_code {
+        std::process::exit(code);
+    }
 }
 
 fn main() {
@@ -39,14 +55,16 @@ fn main() {
         print_banner();
     }
 
+    let mut ev = eval::Eval::new();
+
     if let Some(c) = code {
-        run_source(&c);
+        run_source(&c, &mut ev, false);
         return;
     }
 
     if let Some(path) = script {
         match std::fs::read_to_string(&path) {
-            Ok(src) => run_source(&src),
+            Ok(src) => run_source(&src, &mut ev, false),
             Err(e) => {
                 eprintln!("Cannot read script {path}: {e}");
                 std::process::exit(1);
@@ -69,20 +87,10 @@ fn main() {
                     break;
                 }
                 if !t.is_empty() {
-                    run_source(t);
+                    run_source(t, &mut ev, true);
                 }
             }
             Err(_) => break,
         }
-    }
-}
-
-fn run_source(src: &str) {
-    match eval_source(src) {
-        Ok(vals) => {
-            let block = value::Value::block(vals);
-            println!("{}", format::mold(&block));
-        }
-        Err(e) => eprintln!("** Script error: {e}"),
     }
 }

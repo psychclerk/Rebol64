@@ -10,24 +10,16 @@ pub fn mold(v: &Value) -> String {
         Value::Percent(f) => format!("{}%", trim_decimal(fmt_decimal(f * 100.0))),
         Value::Money(f) => format!("${}", fmt_decimal(*f)),
         Value::Char(c) => format!("#\"{}\"", escape_char(*c)),
-        Value::String(s) => format!("\"{}\"", escape_str(s)),
+        Value::String(s) => format!("\"{}\"", escape_str(&s.borrow())),
         Value::Word(w) => w.to_string(),
         Value::LitWord(w) => format!("'{w}"),
         Value::SetWord(w) => format!("{w}:"),
         Value::GetWord(w) => format!(":{w}"),
         Value::Refinement(r) => format!("/{r}"),
-        Value::Path(elems) => {
-            let parts: Vec<String> = elems
-                .iter()
-                .map(|e| match e {
-                    PathElem::Word(w) => w.to_string(),
-                    PathElem::Integer(i) => i.to_string(),
-                })
-                .collect();
-            parts.join("/")
-        }
-        Value::Block(items) => mold_series(items, "[", "]"),
-        Value::Paren(items) => mold_series(items, "(", ")"),
+        Value::Path(elems) => mold_path(elems, ""),
+        Value::SetPath(elems) => mold_path(elems, ":"),
+        Value::Block(items) => mold_series(&items.borrow(), "[", "]"),
+        Value::Paren(items) => mold_series(&items.borrow(), "(", ")"),
         Value::Issue(s) => format!("#{s}"),
         Value::Pair(x, y) => format!("{x}x{y}"),
         Value::Time(t) => fmt_time(*t),
@@ -37,16 +29,42 @@ pub fn mold(v: &Value) -> String {
         Value::File(s) => format!("%{s}"),
         Value::Tag(s) => format!("<{s}>"),
         Value::Binary(b) => {
-            let hex: String = b.iter().map(|byte| format!("{byte:02X}")).collect();
+            let hex: String = b.borrow().iter().map(|byte| format!("{byte:02X}")).collect();
             format!("#{{{hex}}}")
         }
+        Value::Function(f) => format!("func [{}] [...]", spec_mold(&f.spec)),
+        Value::Native(n) => n.name.to_string(),
+        Value::Object(_) => "make object! [...]".to_string(),
     }
+}
+
+fn spec_mold(spec: &[crate::value::ArgSpec]) -> String {
+    spec.iter()
+        .map(|a| mold(&match a.mode {
+            crate::value::ArgMode::Lit => Value::LitWord(a.name.clone()),
+            crate::value::ArgMode::Get => Value::GetWord(a.name.clone()),
+            crate::value::ArgMode::Eval => Value::Word(a.name.clone()),
+        }))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn mold_path(elems: &[PathElem], suffix: &str) -> String {
+    let parts: Vec<String> = elems
+        .iter()
+        .map(|e| match e {
+            PathElem::Word(w) => w.to_string(),
+            PathElem::Integer(i) => i.to_string(),
+        })
+        .collect();
+    format!("{}{}", parts.join("/"), suffix)
 }
 
 pub fn form(v: &Value) -> String {
     match v {
-        Value::String(s) => s.to_string(),
+        Value::String(s) => s.borrow().clone(),
         Value::Block(items) => items
+            .borrow()
             .iter()
             .map(form)
             .collect::<Vec<_>>()
