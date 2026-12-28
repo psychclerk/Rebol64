@@ -1,0 +1,741 @@
+use crate::error::{Error, Res};
+use crate::eval::Eval;
+use crate::format::{form, mold};
+use crate::value::{ArgSpec, Value};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn num(v: &Value) -> Res<f64> {
+    match v {
+        Value::Integer(i) => Ok(*i as f64),
+        Value::Decimal(f) => Ok(*f),
+        Value::Percent(f) => Ok(*f),
+        Value::Money(f) => Ok(*f),
+        Value::Time(t) => Ok(*t),
+        _ => Err(Error::new("expected a number")),
+    }
+}
+
+fn is_num(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Integer(_) | Value::Decimal(_) | Value::Percent(_) | Value::Money(_) | Value::Time(_)
+    )
+}
+
+fn make_num(a: f64, b: &Value, force_decimal: bool) -> Value {
+    let percent = matches!(b, Value::Percent(_));
+    if !force_decimal && !matches!(b, Value::Decimal(_)) && a.fract() == 0.0 {
+        Value::Integer(a as i64)
+    } else if percent {
+        Value::Percent(a)
+    } else {
+        Value::Decimal(a)
+    }
+}
+
+fn binary_math(
+    ev: &mut Eval,
+    args: Vec<Value>,
+    f: fn(f64, f64) -> f64,
+    force_decimal: bool,
+) -> Res<Value> {
+    let _ = ev;
+    let a = num(&args[0])?;
+    let b = num(&args[1])?;
+    Ok(make_num(f(a, b), &args[1], force_decimal))
+}
+
+fn n_add(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    binary_math(ev, a, |x, y| x + y, false)
+}
+fn n_sub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    binary_math(ev, a, |x, y| x - y, false)
+}
+fn n_mul(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    binary_math(ev, a, |x, y| x * y, false)
+}
+fn n_div(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    binary_math(ev, a, |x, y| x / y, true)
+}
+fn n_fdiv(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let x = num(&a[0])?;
+    let y = num(&a[1])?;
+    Ok(Value::Integer((x / y).floor() as i64))
+}
+fn n_mod(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let x = num(&a[0])?;
+    let y = num(&a[1])?;
+    Ok(Value::Integer((x % y) as i64))
+}
+fn n_power(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    binary_math(ev, a, |x, y| x.powf(y), false)
+}
+fn n_abs(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let x = num(&a[0])?;
+    Ok(make_num(x.abs(), &a[0], matches!(a[0], Value::Decimal(_))))
+}
+fn n_negate(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let x = num(&a[0])?;
+    Ok(make_num(-x, &a[0], matches!(a[0], Value::Decimal(_))))
+}
+fn n_min(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let x = num(&a[0])?;
+    let y = num(&a[1])?;
+    Ok(if x <= y { a[0].clone() } else { a[1].clone() })
+}
+fn n_max(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let x = num(&a[0])?;
+    let y = num(&a[1])?;
+    Ok(if x >= y { a[0].clone() } else { a[1].clone() })
+}
+
+fn compare(a: &Value, b: &Value) -> Res<std::cmp::Ordering> {
+    if is_num(a) && is_num(b) {
+        let x = num(a)?;
+        let y = num(b)?;
+        return x.partial_cmp(&y).ok_or_else(|| Error::new("cannot compare"));
+    }
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => Ok(x.borrow().cmp(&y.borrow())),
+        (Value::Char(x), Value::Char(y)) => Ok(x.cmp(y)),
+        (Value::Word(x), Value::Word(y)) => Ok(x.cmp(y)),
+        _ => Err(Error::new("cannot compare these values")),
+    }
+}
+
+fn cmp_op(a: Vec<Value>, f: fn(std::cmp::Ordering) -> bool) -> Res<Value> {
+    Ok(Value::Logic(f(compare(&a[0], &a[1])?)))
+}
+fn n_eq(e: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = e;
+    if is_num(&a[0]) && is_num(&a[1]) {
+        return Ok(Value::Logic(num(&a[0])? == num(&a[1])?));
+    }
+    Ok(Value::Logic(a[0] == a[1]))
+}
+fn n_strict_eq(e: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = e;
+    Ok(Value::Logic(
+        std::mem::discriminant(&a[0]) == std::mem::discriminant(&a[1]) && a[0] == a[1],
+    ))
+}
+fn n_lt(e: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = e;
+    cmp_op(a, |o| o == std::cmp::Ordering::Less)
+}
+fn n_le(e: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = e;
+    cmp_op(a, |o| o != std::cmp::Ordering::Greater)
+}
+fn n_gt(e: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = e;
+    cmp_op(a, |o| o == std::cmp::Ordering::Greater)
+}
+fn n_ge(e: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = e;
+    cmp_op(a, |o| o != std::cmp::Ordering::Less)
+}
+fn n_not(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    Ok(Value::Logic(!crate::eval::truthy(&a[0])))
+}
+fn n_xor(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(
+        crate::eval::truthy(&a[0]) != crate::eval::truthy(&a[1]),
+    ))
+}
+
+fn n_print(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    ev.out.push_str(&form(&a[0]));
+    ev.out.push('\n');
+    Ok(a[0].clone())
+}
+fn n_prin(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    ev.out.push_str(&form(&a[0]));
+    Ok(a[0].clone())
+}
+fn n_probe(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    ev.out.push_str(&mold(&a[0]));
+    ev.out.push('\n');
+    Ok(a[0].clone())
+}
+fn n_mold(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::string(&mold(&a[0])))
+}
+fn n_form(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::string(&form(&a[0])))
+}
+
+fn block_at(v: &Value, i: i64) -> Res<Value> {
+    match v {
+        Value::Block(b) => {
+            let b = b.borrow();
+            let n = b.len() as i64;
+            let idx = if i > 0 {
+                i - 1
+            } else if i < 0 {
+                n + i
+            } else {
+                return Ok(Value::None);
+            };
+            Ok(b.get(idx as usize).cloned().unwrap_or(Value::None))
+        }
+        Value::String(s) => {
+            let s = s.borrow();
+            let n = s.chars().count() as i64;
+            let idx = if i > 0 {
+                i - 1
+            } else if i < 0 {
+                n + i
+            } else {
+                return Ok(Value::None);
+            };
+            Ok(Value::Char(
+                s.chars().nth(idx as usize).unwrap_or('\0'),
+            ))
+        }
+        _ => Err(Error::new("not a series")),
+    }
+}
+
+fn n_length(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => Ok(Value::Integer(b.borrow().len() as i64)),
+        Value::String(s) => Ok(Value::Integer(s.borrow().chars().count() as i64)),
+        Value::Binary(b) => Ok(Value::Integer(b.borrow().len() as i64)),
+        _ => Err(Error::new("length? needs a series")),
+    }
+}
+fn n_pick(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let i = crate::eval::as_int(&a[1], "pick")?;
+    block_at(&a[0], i)
+}
+fn n_first(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    block_at(&a[0], 1)
+}
+fn n_second(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    block_at(&a[0], 2)
+}
+fn n_third(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    block_at(&a[0], 3)
+}
+fn n_last(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    block_at(&a[0], -1)
+}
+fn n_head(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(a[0].clone())
+}
+fn n_tail(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => Ok(Value::block(b.borrow().clone())),
+        _ => Err(Error::new("tail needs a block")),
+    }
+}
+fn n_next(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let b = b.borrow();
+            Ok(Value::block(b.iter().skip(1).cloned().collect()))
+        }
+        _ => Err(Error::new("next needs a block")),
+    }
+}
+fn n_skip(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let n = crate::eval::as_int(&a[1], "skip")?;
+    match &a[0] {
+        Value::Block(b) => {
+            let b = b.borrow();
+            let len = b.len() as i64;
+            let start = if n >= 0 { (n - 1).max(0) } else { (len + n).max(0) } as usize;
+            Ok(Value::block(b.iter().skip(start).cloned().collect()))
+        }
+        Value::String(s) => {
+            let s = s.borrow();
+            let len = s.chars().count() as i64;
+            let start = if n >= 0 { (n - 1).max(0) } else { (len + n).max(0) } as usize;
+            Ok(Value::string(&s.chars().skip(start).collect::<String>()))
+        }
+        _ => Err(Error::new("skip needs a series")),
+    }
+}
+fn n_append(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            match &a[1] {
+                Value::Block(vals) => b.extend(vals.borrow().iter().cloned()),
+                other => b.push(other.clone()),
+            }
+            Ok(a[0].clone())
+        }
+        Value::String(s) => {
+            let mut s = s.borrow_mut();
+            match &a[1] {
+                Value::String(t) => s.push_str(&t.borrow()),
+                Value::Char(c) => s.push(*c),
+                Value::Block(vals) => {
+                    for v in vals.borrow().iter() {
+                        s.push_str(&form(v));
+                    }
+                }
+                other => s.push_str(&form(other)),
+            }
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("append needs a series")),
+    }
+}
+fn n_insert(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            match &a[1] {
+                Value::Block(vals) => {
+                    let vals = vals.borrow().clone();
+                    let mut tail = b.split_off(0);
+                    b.extend(vals);
+                    b.append(&mut tail);
+                }
+                other => b.insert(0, other.clone()),
+            }
+            Ok(a[0].clone())
+        }
+        Value::String(s) => {
+            let mut s = s.borrow_mut();
+            let add = form(&a[1]);
+            s.insert_str(0, &add);
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("insert needs a series")),
+    }
+}
+fn n_remove(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            if !b.is_empty() {
+                b.remove(0);
+            }
+            Ok(a[0].clone())
+        }
+        Value::String(s) => {
+            let mut s = s.borrow_mut();
+            if !s.is_empty() {
+                s.remove(0);
+            }
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("remove needs a series")),
+    }
+}
+fn n_clear(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            b.borrow_mut().clear();
+            Ok(a[0].clone())
+        }
+        Value::String(s) => {
+            s.borrow_mut().clear();
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("clear needs a series")),
+    }
+}
+fn n_copy(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => Ok(Value::block(b.borrow().clone())),
+        Value::String(s) => Ok(Value::string(&s.borrow())),
+        Value::Binary(b) => Ok(Value::Binary(Rc::new(RefCell::new(b.borrow().clone())))),
+        other => Ok(other.clone()),
+    }
+}
+fn n_part(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let n = crate::eval::as_int(&a[1], "part")? as usize;
+    match &a[0] {
+        Value::Block(b) => Ok(Value::block(b.borrow().iter().take(n).cloned().collect())),
+        Value::String(s) => Ok(Value::string(&s.borrow().chars().take(n).collect::<String>())),
+        _ => Err(Error::new("part needs a series")),
+    }
+}
+fn n_reverse(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            b.borrow_mut().reverse();
+            Ok(a[0].clone())
+        }
+        Value::String(s) => {
+            let rev: String = s.borrow().chars().rev().collect();
+            *s.borrow_mut() = rev;
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("reverse needs a series")),
+    }
+}
+fn n_find(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let b = b.borrow();
+            for (i, v) in b.iter().enumerate() {
+                if values_equal(v, &a[1]) {
+                    return Ok(Value::Integer(i as i64 + 1));
+                }
+            }
+            Ok(Value::None)
+        }
+        Value::String(s) => {
+            let s = s.borrow();
+            let needle = form(&a[1]);
+            if let Some(pos) = s.find(&needle) {
+                return Ok(Value::Integer(s[..pos].chars().count() as i64 + 1));
+            }
+            Ok(Value::None)
+        }
+        _ => Err(Error::new("find needs a series")),
+    }
+}
+fn n_select(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let b = b.borrow();
+            for i in 0..b.len() {
+                if values_equal(&b[i], &a[1]) {
+                    return Ok(b.get(i + 1).cloned().unwrap_or(Value::None));
+                }
+            }
+            Ok(Value::None)
+        }
+        _ => Err(Error::new("select needs a block")),
+    }
+}
+fn n_sort(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            b.sort_by(|x, y| {
+                if is_num(x) && is_num(y) {
+                    num(x).unwrap().partial_cmp(&num(y).unwrap()).unwrap()
+                } else {
+                    mold(x).cmp(&mold(y))
+                }
+            });
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("sort needs a block")),
+    }
+}
+
+pub fn values_equal(a: &Value, b: &Value) -> bool {
+    if is_num(a) && is_num(b) {
+        return num(a).unwrap() == num(b).unwrap();
+    }
+    a == b
+}
+
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::None => "none!",
+        Value::Unset => "unset!",
+        Value::Logic(_) => "logic!",
+        Value::Integer(_) => "integer!",
+        Value::Decimal(_) => "decimal!",
+        Value::Percent(_) => "percent!",
+        Value::Money(_) => "money!",
+        Value::Char(_) => "char!",
+        Value::String(_) => "string!",
+        Value::Word(_) => "word!",
+        Value::LitWord(_) => "lit-word!",
+        Value::SetWord(_) => "set-word!",
+        Value::GetWord(_) => "get-word!",
+        Value::Refinement(_) => "refinement!",
+        Value::Path(_) => "path!",
+        Value::SetPath(_) => "set-path!",
+        Value::Block(_) => "block!",
+        Value::Paren(_) => "paren!",
+        Value::Issue(_) => "issue!",
+        Value::Pair(..) => "pair!",
+        Value::Time(_) => "time!",
+        Value::Date(_) => "date!",
+        Value::Email(_) => "email!",
+        Value::Url(_) => "url!",
+        Value::File(_) => "file!",
+        Value::Tag(_) => "tag!",
+        Value::Binary(_) => "binary!",
+        Value::Function(_) => "function!",
+        Value::Native(_) => "native!",
+        Value::Object(_) => "object!",
+    }
+}
+
+fn n_type(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::word(type_name(&a[0])))
+}
+fn n_value_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    match &a[0] {
+        Value::LitWord(w) | Value::Word(w) => Ok(Value::Logic(ev.lookup(w).is_some())),
+        _ => Ok(Value::Logic(false)),
+    }
+}
+fn n_set_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    match &a[0] {
+        Value::LitWord(w) | Value::Word(w) => Ok(Value::Logic(
+            ev.lookup(w).map(|v| !matches!(v, Value::Unset)).unwrap_or(false),
+        )),
+        _ => Ok(Value::Logic(false)),
+    }
+}
+fn n_get(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    match &a[0] {
+        Value::Word(w) | Value::LitWord(w) => ev
+            .lookup(w)
+            .ok_or_else(|| Error::new(format!("{w} has no value"))),
+        other => Ok(other.clone()),
+    }
+}
+fn n_set(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    match &a[0] {
+        Value::Word(w) | Value::LitWord(w) => {
+            let w = w.clone();
+            ev.set_word(&w, a[1].clone());
+            Ok(a[1].clone())
+        }
+        _ => Err(Error::new("set needs a word")),
+    }
+}
+fn n_in(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    match (&a[0], &a[1]) {
+        (Value::Object(o), Value::LitWord(w)) => {
+            let _ = ev;
+            if o.borrow().contains_key(w.as_ref()) {
+                Ok(Value::Path(Rc::new(vec![
+                    crate::value::PathElem::Word(Rc::from("self")),
+                    crate::value::PathElem::Word(w.clone()),
+                ])))
+            } else {
+                Ok(Value::None)
+            }
+        }
+        _ => Err(Error::new("in needs an object and a lit-word")),
+    }
+}
+fn n_random(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0) as u64
+        ^ (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .rotate_left(13));
+    match &a[0] {
+        Value::Integer(n) if *n > 0 => Ok(Value::Integer(1 + (nanos % *n as u64) as i64)),
+        Value::Block(b) => {
+            let b = b.borrow();
+            if b.is_empty() {
+                return Ok(Value::None);
+            }
+            Ok(b[(nanos as usize) % b.len()].clone())
+        }
+        _ => Err(Error::new("random needs an integer or block")),
+    }
+}
+fn n_now(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = (ev, a);
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86400);
+    let tod = secs.rem_euclid(86400) as f64;
+    let (y, m, d) = civil_from_days(days);
+    Ok(Value::Date(Box::new(crate::value::Date {
+        year: y,
+        month: m,
+        day: d,
+        time: Some(tod),
+        tz: Some(0),
+    })))
+}
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y } as i32, m, d)
+}
+
+macro_rules! simple {
+    ($ev:expr, $name:expr, $prec:expr, $spec:expr, $f:expr) => {{
+        let n = crate::value::Native {
+            name: $name,
+            prec: $prec,
+            right_assoc: false,
+            special: false,
+            spec: $spec,
+            f: $f,
+        };
+        $ev.global.insert($name.to_string(), Value::Native(Rc::new(n)));
+    }};
+}
+
+macro_rules! simple_ra {
+    ($ev:expr, $name:expr, $prec:expr, $spec:expr, $f:expr) => {{
+        let n = crate::value::Native {
+            name: $name,
+            prec: $prec,
+            right_assoc: true,
+            special: false,
+            spec: $spec,
+            f: $f,
+        };
+        $ev.global.insert($name.to_string(), Value::Native(Rc::new(n)));
+    }};
+}
+
+macro_rules! special {
+    ($ev:expr, $name:expr) => {{
+        let n = crate::value::Native {
+            name: $name,
+            prec: None,
+            right_assoc: false,
+            special: true,
+            spec: Vec::new(),
+            f: |_, _| Err(Error::new("special form called as value")),
+        };
+        $ev.global.insert($name.to_string(), Value::Native(Rc::new(n)));
+    }};
+}
+
+fn op(name: &str, prec: u8) -> Option<u8> {
+    let _ = name;
+    Some(prec)
+}
+
+pub fn register(ev: &mut Eval) {
+    let a2 = || vec![ArgSpec::eval("a"), ArgSpec::eval("b")];
+    let a1 = || vec![ArgSpec::eval("value")];
+
+    simple!(ev, "+", op("+", 5), a2(), n_add);
+    simple!(ev, "-", op("-", 5), a2(), n_sub);
+    simple!(ev, "*", op("*", 6), a2(), n_mul);
+    simple!(ev, "/", op("/", 6), a2(), n_div);
+    simple!(ev, "//", op("//", 6), a2(), n_fdiv);
+    simple!(ev, "%", op("%", 6), a2(), n_mod);
+    simple_ra!(ev, "**", Some(7), a2(), n_power);
+    simple!(ev, "=", op("=", 4), a2(), n_eq);
+    simple!(ev, "==", op("==", 4), a2(), n_strict_eq);
+    simple!(ev, "<>", op("<>", 4), a2(), |e, a| {
+        let v = n_eq(e, a)?;
+        Ok(Value::Logic(!matches!(v, Value::Logic(true))))
+    });
+    simple!(ev, "<", op("<", 4), a2(), n_lt);
+    simple!(ev, "<=", op("<=", 4), a2(), n_le);
+    simple!(ev, ">", op(">", 4), a2(), n_gt);
+    simple!(ev, ">=", op(">=", 4), a2(), n_ge);
+    simple!(ev, "and", op("and", 3), a2(), |_ev, a| Ok(Value::Logic(
+        crate::eval::truthy(&a[0]) && crate::eval::truthy(&a[1])
+    )));
+    simple!(ev, "or", op("or", 1), a2(), |_ev, a| Ok(Value::Logic(
+        crate::eval::truthy(&a[0]) || crate::eval::truthy(&a[1])
+    )));
+    simple!(ev, "xor", op("xor", 2), a2(), n_xor);
+
+    simple!(ev, "abs", None, a1(), n_abs);
+    simple!(ev, "negate", None, a1(), n_negate);
+    simple!(ev, "min", None, a2(), n_min);
+    simple!(ev, "max", None, a2(), n_max);
+    simple!(ev, "not", None, a1(), n_not);
+    simple!(ev, "print", None, a1(), n_print);
+    simple!(ev, "prin", None, a1(), n_prin);
+    simple!(ev, "probe", None, a1(), n_probe);
+    simple!(ev, "mold", None, a1(), n_mold);
+    simple!(ev, "form", None, a1(), n_form);
+    simple!(ev, "type?", None, a1(), n_type);
+    simple!(ev, "value?", None, vec![ArgSpec::lit("word")], n_value_q);
+    simple!(ev, "set?", None, vec![ArgSpec::lit("word")], n_set_q);
+    simple!(ev, "get", None, a1(), n_get);
+    simple!(ev, "set", None, vec![ArgSpec::lit("word"), ArgSpec::eval("value")], n_set);
+    simple!(ev, "in", None, vec![ArgSpec::eval("object"), ArgSpec::lit("word")], n_in);
+    simple!(ev, "random", None, a1(), n_random);
+    simple!(ev, "now", None, Vec::new(), n_now);
+
+    simple!(ev, "length?", None, a1(), n_length);
+    simple!(ev, "pick", None, vec![ArgSpec::eval("series"), ArgSpec::eval("index")], n_pick);
+    simple!(ev, "first", None, a1(), n_first);
+    simple!(ev, "second", None, a1(), n_second);
+    simple!(ev, "third", None, a1(), n_third);
+    simple!(ev, "last", None, a1(), n_last);
+    simple!(ev, "head", None, a1(), n_head);
+    simple!(ev, "tail", None, a1(), n_tail);
+    simple!(ev, "next", None, a1(), n_next);
+    simple!(ev, "skip", None, vec![ArgSpec::eval("series"), ArgSpec::eval("offset")], n_skip);
+    simple!(ev, "append", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_append);
+    simple!(ev, "insert", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_insert);
+    simple!(ev, "remove", None, a1(), n_remove);
+    simple!(ev, "clear", None, a1(), n_clear);
+    simple!(ev, "copy", None, a1(), n_copy);
+    simple!(ev, "part", None, vec![ArgSpec::eval("series"), ArgSpec::eval("length")], n_part);
+    simple!(ev, "reverse", None, a1(), n_reverse);
+    simple!(ev, "find", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_find);
+    simple!(ev, "select", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_select);
+    simple!(ev, "sort", None, a1(), n_sort);
+
+    special!(ev, "if");
+    special!(ev, "unless");
+    special!(ev, "either");
+    special!(ev, "else");
+    special!(ev, "while");
+    special!(ev, "until");
+    special!(ev, "loop");
+    special!(ev, "repeat");
+    special!(ev, "foreach");
+    special!(ev, "do");
+    special!(ev, "reduce");
+    special!(ev, "compose");
+    special!(ev, "break");
+    special!(ev, "return");
+    special!(ev, "throw");
+    special!(ev, "catch");
+    special!(ev, "try");
+    special!(ev, "func");
+    special!(ev, "function");
+    special!(ev, "does");
+    special!(ev, "make");
+    special!(ev, "object");
+    special!(ev, "use");
+    special!(ev, "quit");
+    special!(ev, "halt");
+}

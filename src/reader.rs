@@ -1,4 +1,5 @@
 use crate::value::{Date, PathElem, Value};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 const DELIMS: &[char] = &['[', ']', '(', ')', '"', ';', ' ', '\t', '\r', '\n'];
@@ -19,6 +20,10 @@ pub fn load(src: &str) -> Result<Vec<Value>, String> {
 impl Reader {
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, n: usize) -> Option<char> {
+        self.chars.get(self.pos + n).copied()
     }
 
     fn bump(&mut self) -> Option<char> {
@@ -69,12 +74,12 @@ impl Reader {
                 Some('[') => {
                     self.pos += 1;
                     let inner = self.read_block(Some(']'))?;
-                    out.push(Value::Block(Rc::new(inner)));
+                    out.push(Value::Block(Rc::new(RefCell::new(inner))));
                 }
                 Some('(') => {
                     self.pos += 1;
                     let inner = self.read_block(Some(')'))?;
-                    out.push(Value::Paren(Rc::new(inner)));
+                    out.push(Value::Paren(Rc::new(RefCell::new(inner))));
                 }
                 Some(_) => {
                     let v = self.read_value()?;
@@ -100,10 +105,15 @@ impl Reader {
             }
             Some('#') => self.read_hash(),
             Some('%') => {
+                let next = self.peek_at(1);
+                if next.map(|c| c.is_whitespace() || DELIMS.contains(&c)).unwrap_or(true) {
+                    let w = self.read_raw_word();
+                    return self.classify_word(&w);
+                }
                 self.pos += 1;
                 if self.peek() == Some('"') {
                     match self.read_string()? {
-                        Value::String(s) => Ok(Value::File(s)),
+                        Value::String(s) => Ok(Value::File(Rc::from(s.borrow().as_str()))),
                         _ => unreachable!(),
                     }
                 } else {
@@ -112,16 +122,21 @@ impl Reader {
                 }
             }
             Some('<') => {
-                self.pos += 1;
-                let mut s = String::new();
-                while let Some(c) = self.peek() {
+                if self.peek_at(1).map(|c| c.is_alphabetic()).unwrap_or(false) {
                     self.pos += 1;
-                    if c == '>' {
-                        break;
+                    let mut s = String::new();
+                    while let Some(c) = self.peek() {
+                        self.pos += 1;
+                        if c == '>' {
+                            break;
+                        }
+                        s.push(c);
                     }
-                    s.push(c);
+                    Ok(Value::Tag(Rc::from(s)))
+                } else {
+                    let w = self.read_raw_word();
+                    self.classify_word(&w)
                 }
-                Ok(Value::Tag(Rc::from(s)))
             }
             Some(c) if is_word_start(c) || c == ':' || c == '/' => {
                 let w = self.read_raw_word();
@@ -145,7 +160,7 @@ impl Reader {
     }
 
     fn classify_word(&mut self, w: &str) -> Result<Value, String> {
-        if w == "/" {
+        if !w.is_empty() && w.chars().all(|c| c == '/') {
             return Ok(Value::Word(Rc::from(w)));
         }
         if let Some(rest) = w.strip_prefix('/') {
@@ -168,6 +183,16 @@ impl Reader {
             return Ok(Value::GetWord(Rc::from(rest)));
         }
         if let Some(rest) = w.strip_suffix(':') {
+            if rest.contains('/') && !rest.contains("://") {
+                let elems: Vec<PathElem> = rest
+                    .split('/')
+                    .map(|p| match p.parse::<i64>() {
+                        Ok(i) => PathElem::Integer(i),
+                        Err(_) => PathElem::Word(Rc::from(p)),
+                    })
+                    .collect();
+                return Ok(Value::SetPath(Rc::new(elems)));
+            }
             return Ok(Value::SetWord(Rc::from(rest)));
         }
         if w.contains("://") {
@@ -202,7 +227,7 @@ impl Reader {
         loop {
             match self.bump() {
                 None => return Err("Unterminated string".to_string()),
-                Some('"') => return Ok(Value::String(Rc::from(s))),
+                Some('"') => return Ok(Value::String(Rc::new(RefCell::new(s)))),
                 Some('^') => match self.bump() {
                     None => return Err("Unterminated string escape".to_string()),
                     Some(e) => s.push(unescape(e, &mut *self)?),
@@ -218,7 +243,8 @@ impl Reader {
             Some('"') => {
                 match self.read_string()? {
                     Value::String(s) => {
-                        let mut it = s.chars();
+                        let sb = s.borrow();
+                        let mut it = sb.chars();
                         match (it.next(), it.next()) {
                             (Some(c), None) => Ok(Value::Char(c)),
                             _ => Err("Invalid char! literal".to_string()),
@@ -248,7 +274,7 @@ impl Reader {
                 let bytes = (0..cleaned.len() / 2)
                     .map(|i| u8::from_str_radix(&cleaned[i * 2..i * 2 + 2], 16).unwrap())
                     .collect();
-                Ok(Value::Binary(Rc::new(bytes)))
+                Ok(Value::Binary(Rc::new(RefCell::new(bytes))))
             }
             Some(c) if is_word_start(c) => {
                 let w = self.read_raw_word();

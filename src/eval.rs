@@ -1,0 +1,851 @@
+use crate::error::{Error, Res};
+use crate::natives;
+use crate::reader;
+use crate::value::{ArgMode, ArgSpec, Func, PathElem, Value};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub struct Eval {
+    pub global: HashMap<String, Value>,
+    pub frames: Vec<HashMap<String, Value>>,
+    pub out: String,
+    pub break_requested: bool,
+    pub return_value: Option<Value>,
+    pub halt_code: Option<i32>,
+    pub last_cond: Option<bool>,
+}
+
+impl Eval {
+    pub fn new() -> Eval {
+        let mut ev = Eval {
+            global: HashMap::new(),
+            frames: Vec::new(),
+            out: String::new(),
+            break_requested: false,
+            return_value: None,
+            halt_code: None,
+            last_cond: None,
+        };
+        natives::register(&mut ev);
+        ev
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<Value> {
+        for frame in self.frames.iter().rev() {
+            if let Some(v) = frame.get(name) {
+                return Some(v.clone());
+            }
+        }
+        self.global.get(name).cloned()
+    }
+
+    pub fn set_word(&mut self, name: &str, v: Value) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.insert(name.to_string(), v);
+        } else {
+            self.global.insert(name.to_string(), v);
+        }
+    }
+
+    pub fn current_frame(&mut self) -> &mut HashMap<String, Value> {
+        if self.frames.is_empty() {
+            &mut self.global
+        } else {
+            self.frames.last_mut().unwrap()
+        }
+    }
+}
+
+pub fn run(src: &str, ev: &mut Eval) -> Res<Value> {
+    let vals = reader::load(src).map_err(Error::new)?;
+    eval_series(ev, &vals)
+}
+
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Logic(b) => *b,
+        Value::None => false,
+        _ => true,
+    }
+}
+
+pub fn eval_series(ev: &mut Eval, vals: &[Value]) -> Res<Value> {
+    if vals.is_empty() {
+        return Ok(Value::None);
+    }
+    let mut pos = 0;
+    let mut last = parse_expr(ev, vals, &mut pos, 0)?;
+    while pos < vals.len() {
+        last = parse_expr(ev, vals, &mut pos, 0)?;
+    }
+    Ok(last)
+}
+
+fn parse_expr(ev: &mut Eval, vals: &[Value], pos: &mut usize, min_prec: u8) -> Res<Value> {
+    let mut left = parse_primary(ev, vals, pos)?;
+    loop {
+        if *pos >= vals.len() {
+            break;
+        }
+        let nat = match &vals[*pos] {
+            Value::Word(w) => match ev.lookup(w) {
+                Some(Value::Native(n)) if n.prec.is_some() => n.clone(),
+                _ => break,
+            },
+            _ => break,
+        };
+        let prec = nat.prec.unwrap();
+        if prec < min_prec {
+            break;
+        }
+        *pos += 1;
+        let next_min = if nat.right_assoc { prec } else { prec + 1 };
+        let right = if nat.name == "and" || nat.name == "or" {
+            let eval_right = if nat.name == "and" {
+                truthy(&left)
+            } else {
+                !truthy(&left)
+            };
+            if eval_right {
+                parse_expr(ev, vals, pos, next_min)?
+            } else {
+                skip_expr(vals, pos, next_min);
+                Value::Logic(false)
+            }
+        } else {
+            parse_expr(ev, vals, pos, next_min)?
+        };
+        left = (nat.f)(ev, vec![left, right])?;
+    }
+    Ok(left)
+}
+
+fn parse_arg(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
+    let mut left = parse_primary(ev, vals, pos)?;
+    let mut first_prec: Option<u8> = None;
+    loop {
+        if *pos >= vals.len() {
+            break;
+        }
+        let nat = match &vals[*pos] {
+            Value::Word(w) => match ev.lookup(w) {
+                Some(Value::Native(n)) if n.prec.is_some() => n.clone(),
+                _ => break,
+            },
+            _ => break,
+        };
+        let prec = nat.prec.unwrap();
+        let consume = match first_prec {
+            None => true,
+            Some(p0) => {
+                if nat.right_assoc {
+                    prec >= p0
+                } else {
+                    prec > p0
+                }
+            }
+        };
+        if !consume {
+            break;
+        }
+        first_prec = Some(prec);
+        *pos += 1;
+        let next_min = if nat.right_assoc { prec } else { prec + 1 };
+        let right = parse_expr(ev, vals, pos, next_min)?;
+        left = (nat.f)(ev, vec![left, right])?;
+    }
+    Ok(left)
+}
+
+fn skip_expr(vals: &[Value], pos: &mut usize, min_prec: u8) {
+    if *pos >= vals.len() {
+        return;
+    }
+    *pos += 1;
+    loop {
+        if *pos >= vals.len() {
+            break;
+        }
+        let prec = match &vals[*pos] {
+            Value::Word(w) => match w.as_ref() {
+                "or" => Some(1u8),
+                "xor" => Some(2),
+                "and" => Some(3),
+                "=" | "==" | "<>" | "<" | "<=" | ">" | ">=" => Some(4),
+                "+" | "-" => Some(5),
+                "*" | "/" | "//" | "%" => Some(6),
+                "**" => Some(7),
+                _ => None,
+            },
+            _ => None,
+        };
+        match prec {
+            Some(p) if p >= min_prec => {
+                *pos += 1;
+            }
+            _ => break,
+        }
+    }
+}
+
+fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
+    if *pos >= vals.len() {
+        return Err(Error::new("unexpected end of block"));
+    }
+    match vals[*pos].clone() {
+        Value::Word(w) => {
+            let resolved = ev
+                .lookup(&w)
+                .ok_or_else(|| Error::new(format!("{w} has no value")))?;
+            match resolved {
+                Value::Native(n) if n.special => {
+                    return dispatch_special(ev, n.name, vals, pos);
+                }
+                Value::Native(n) => {
+                    let (args, _enabled, new_pos) = gather_args(ev, &n.spec, vals, *pos)?;
+                    *pos = new_pos;
+                    return (n.f)(ev, args);
+                }
+                Value::Function(f) => {
+                    let (args, enabled, new_pos) = gather_args(ev, &f.spec, vals, *pos)?;
+                    *pos = new_pos;
+                    return apply_func(ev, &f, args, enabled);
+                }
+                other => {
+                    *pos += 1;
+                    Ok(other)
+                }
+            }
+        }
+        Value::LitWord(w) => {
+            *pos += 1;
+            Ok(Value::Word(w))
+        }
+        Value::GetWord(w) => {
+            *pos += 1;
+            ev.lookup(&w)
+                .ok_or_else(|| Error::new(format!("{w} has no value")))
+        }
+        Value::Block(b) => {
+            *pos += 1;
+            Ok(Value::Block(b))
+        }
+        Value::Paren(p) => {
+            *pos += 1;
+            let inner = p.borrow().clone();
+            eval_series(ev, &inner)
+        }
+        Value::SetWord(w) => {
+            *pos += 1;
+            let v = parse_expr(ev, vals, pos, 0)?;
+            ev.set_word(&w, v.clone());
+            Ok(v)
+        }
+        Value::SetPath(elems) => {
+            *pos += 1;
+            let v = parse_expr(ev, vals, pos, 0)?;
+            set_path(ev, &elems, v.clone())?;
+            Ok(v)
+        }
+        Value::Path(elems) => {
+            if let PathElem::Word(w) = &elems[0] {
+                if let Some(resolved) = ev.lookup(w) {
+                    let all_words = elems[1..]
+                        .iter()
+                        .all(|e| matches!(e, PathElem::Word(_)));
+                    match resolved {
+                        Value::Function(f) if all_words && elems.len() > 1 => {
+                            let preset: Vec<String> = elems[1..]
+                                .iter()
+                                .map(|e| match e {
+                                    PathElem::Word(r) => r.to_string(),
+                                    _ => String::new(),
+                                })
+                                .collect();
+                            let (args, enabled, new_pos) =
+                                gather_args_with(ev, &f.spec, vals, *pos, preset)?;
+                            *pos = new_pos;
+                            return apply_func(ev, &f, args, enabled);
+                        }
+                        Value::Native(n) if n.special && all_words && elems.len() > 1 => {
+                            return Err(Error::new(format!(
+                                "refined special form {w} not supported"
+                            )));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            *pos += 1;
+            eval_path(ev, &elems)
+        }
+        other => {
+            *pos += 1;
+            Ok(other)
+        }
+    }
+}
+
+fn lit_transform(v: &Value) -> Value {
+    match v {
+        Value::Word(w) => Value::LitWord(w.clone()),
+        other => other.clone(),
+    }
+}
+
+fn gather_args(
+    ev: &mut Eval,
+    spec: &[ArgSpec],
+    vals: &[Value],
+    word_pos: usize,
+) -> Res<(Vec<Value>, Vec<String>, usize)> {
+    gather_args_with(ev, spec, vals, word_pos, Vec::new())
+}
+
+fn gather_args_with(
+    ev: &mut Eval,
+    spec: &[ArgSpec],
+    vals: &[Value],
+    word_pos: usize,
+    preset: Vec<String>,
+) -> Res<(Vec<Value>, Vec<String>, usize)> {
+    let mut i = word_pos + 1;
+    let mut enabled: Vec<String> = preset;
+    while i < vals.len() {
+        if let Value::Refinement(r) = &vals[i] {
+            enabled.push(r.to_string());
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    let mut args = Vec::new();
+    for arg in spec {
+        if let Some(r) = &arg.refinement {
+            if !enabled.iter().any(|e| e == r.as_ref()) {
+                args.push(Value::None);
+                continue;
+            }
+        }
+        if i >= vals.len() {
+            return Err(Error::new(format!("missing argument {}", arg.name)));
+        }
+        let v = match arg.mode {
+            ArgMode::Eval => parse_arg(ev, vals, &mut i)?,
+            ArgMode::Lit => {
+                let v = lit_transform(&vals[i]);
+                i += 1;
+                v
+            }
+            ArgMode::Get => {
+                let v = match &vals[i] {
+                    Value::Word(w) => ev
+                        .lookup(w)
+                        .ok_or_else(|| Error::new(format!("{w} has no value")))?,
+                    Value::GetWord(w) => ev
+                        .lookup(w)
+                        .ok_or_else(|| Error::new(format!("{w} has no value")))?,
+                    other => other.clone(),
+                };
+                i += 1;
+                v
+            }
+        };
+        args.push(v);
+    }
+    Ok((args, enabled, i))
+}
+
+fn apply_func(ev: &mut Eval, f: &Rc<Func>, args: Vec<Value>, enabled: Vec<String>) -> Res<Value> {
+    let mut frame: HashMap<String, Value> = HashMap::new();
+    for r in &f.refinements {
+        frame.insert(
+            r.to_string(),
+            Value::Logic(enabled.iter().any(|e| e == r.as_ref())),
+        );
+    }
+    for (arg, v) in f.spec.iter().zip(args.into_iter()) {
+        frame.insert(arg.name.to_string(), v);
+    }
+    for local in &f.locals {
+        frame.insert(local.to_string(), Value::Unset);
+    }
+    ev.frames.push(frame);
+    let body = f.body.borrow().clone();
+    let result = eval_series(ev, &body);
+    ev.frames.pop();
+    if let Some(v) = ev.return_value.take() {
+        return Ok(v);
+    }
+    result
+}
+
+pub fn eval_path(ev: &mut Eval, elems: &[PathElem]) -> Res<Value> {
+    let first = match &elems[0] {
+        PathElem::Word(w) => ev
+            .lookup(w)
+            .ok_or_else(|| Error::new(format!("{w} has no value")))?,
+        PathElem::Integer(_) => return Err(Error::new("path must start with a word")),
+    };
+    let mut cur = first;
+    for e in &elems[1..] {
+        cur = match (&cur, e) {
+            (Value::Object(o), PathElem::Word(w)) => o
+                .borrow()
+                .get(w.as_ref())
+                .cloned()
+                .ok_or_else(|| Error::new(format!("object has no field {w}")))?,
+            (Value::Block(b), PathElem::Integer(i)) => {
+                let b = b.borrow();
+                let idx = path_index(*i, b.len())?;
+                b.get(idx)
+                    .cloned()
+                    .ok_or_else(|| Error::new("path index out of range"))?
+            }
+            (Value::String(s), PathElem::Integer(i)) => {
+                let s = s.borrow();
+                let idx = path_index(*i, s.chars().count())?;
+                Value::Char(
+                    s.chars()
+                        .nth(idx)
+                        .ok_or_else(|| Error::new("path index out of range"))?,
+                )
+            }
+            _ => return Err(Error::new("cannot use path on this value")),
+        };
+    }
+    Ok(cur)
+}
+
+fn path_index(i: i64, len: usize) -> Res<usize> {
+    let n = len as i64;
+    let idx = if i > 0 {
+        i - 1
+    } else if i < 0 {
+        n + i
+    } else {
+        return Err(Error::new("path index 0 out of range"));
+    };
+    if idx < 0 || idx >= n {
+        return Err(Error::new("path index out of range"));
+    }
+    Ok(idx as usize)
+}
+
+fn set_path(ev: &mut Eval, elems: &[PathElem], v: Value) -> Res<()> {
+    let base = match &elems[0] {
+        PathElem::Word(w) => ev
+            .lookup(w)
+            .ok_or_else(|| Error::new(format!("{w} has no value")))?,
+        PathElem::Integer(_) => return Err(Error::new("set-path must start with a word")),
+    };
+    let (last, parents) = elems.split_last().unwrap();
+    let mut cur = base;
+    for e in parents[1..].iter() {
+        cur = match (&cur, e) {
+            (Value::Object(o), PathElem::Word(w)) => o
+                .borrow()
+                .get(w.as_ref())
+                .cloned()
+                .ok_or_else(|| Error::new(format!("object has no field {w}")))?,
+            (Value::Block(b), PathElem::Integer(i)) => {
+                let b = b.borrow();
+                let idx = path_index(*i, b.len())?;
+                b.get(idx)
+                    .cloned()
+                    .ok_or_else(|| Error::new("path index out of range"))?
+            }
+            _ => return Err(Error::new("cannot use set-path on this value")),
+        };
+    }
+    match (&cur, last) {
+        (Value::Object(o), PathElem::Word(w)) => {
+            o.borrow_mut().insert(w.to_string(), v);
+            Ok(())
+        }
+        (Value::Block(b), PathElem::Integer(i)) => {
+            let mut b = b.borrow_mut();
+            let idx = path_index(*i, b.len())?;
+            b[idx] = v;
+            Ok(())
+        }
+        _ => Err(Error::new("cannot set-path on this value")),
+    }
+}
+
+fn parse_func_spec(spec_block: &[Value]) -> Res<(Vec<ArgSpec>, Vec<Rc<str>>, Vec<Rc<str>>)> {
+    let mut spec = Vec::new();
+    let mut locals = Vec::new();
+    let mut refinements = Vec::new();
+    let mut local_mode = false;
+    let mut current_ref: Option<Rc<str>> = None;
+    for v in spec_block {
+        match v {
+            Value::Refinement(r) if r.as_ref() == "local" => {
+                local_mode = true;
+                current_ref = None;
+            }
+            Value::Refinement(r) if r.as_ref() == "with" => {
+                local_mode = false;
+                current_ref = None;
+            }
+            Value::Refinement(r) => {
+                local_mode = false;
+                refinements.push(r.clone());
+                current_ref = Some(r.clone());
+            }
+            Value::Word(w) => {
+                if local_mode {
+                    locals.push(w.clone());
+                } else if let Some(r) = &current_ref {
+                    spec.push(ArgSpec::refined(w, r, ArgMode::Eval));
+                } else {
+                    spec.push(ArgSpec::eval(w));
+                }
+            }
+            Value::LitWord(w) => {
+                if let Some(r) = &current_ref {
+                    spec.push(ArgSpec::refined(w, r, ArgMode::Lit));
+                } else {
+                    spec.push(ArgSpec::lit(w));
+                }
+            }
+            Value::GetWord(w) => {
+                if let Some(r) = &current_ref {
+                    spec.push(ArgSpec::refined(w, r, ArgMode::Get));
+                } else {
+                    spec.push(ArgSpec::get(w));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((spec, locals, refinements))
+}
+
+fn raw_block_arg(vals: &[Value], pos: &mut usize, what: &str) -> Res<Rc<std::cell::RefCell<Vec<Value>>>> {
+    if *pos >= vals.len() {
+        return Err(Error::new(format!("{what} needs a block")));
+    }
+    match &vals[*pos] {
+        Value::Block(b) => {
+            *pos += 1;
+            Ok(b.clone())
+        }
+        _ => Err(Error::new(format!("{what} needs a block"))),
+    }
+}
+
+fn eval_raw(ev: &mut Eval, v: &Value) -> Res<Value> {
+    match v {
+        Value::Block(b) => {
+            let inner = b.borrow().clone();
+            eval_series(ev, &inner)
+        }
+        Value::Paren(p) => {
+            let inner = p.borrow().clone();
+            eval_series(ev, &inner)
+        }
+        Value::String(s) => run(&s.borrow(), ev),
+        other => parse_primary_value(ev, other),
+    }
+}
+
+fn parse_primary_value(ev: &mut Eval, v: &Value) -> Res<Value> {
+    let vals = [v.clone()];
+    let mut pos = 0;
+    parse_primary(ev, &vals, &mut pos)
+}
+
+fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) -> Res<Value> {
+    *pos += 1;
+    match name {
+        "if" | "unless" => {
+            let cond = parse_expr(ev, vals, pos, 0)?;
+            let cond = if name == "unless" { !truthy(&cond) } else { truthy(&cond) };
+            ev.last_cond = Some(cond);
+            let b = raw_block_arg(vals, pos, name)?;
+            if cond {
+                let inner = b.borrow().clone();
+                eval_series(ev, &inner)
+            } else {
+                Ok(Value::None)
+            }
+        }
+        "either" => {
+            let cond = parse_expr(ev, vals, pos, 0)?;
+            let b1 = raw_block_arg(vals, pos, "either")?;
+            let b2 = raw_block_arg(vals, pos, "either")?;
+            let b = if truthy(&cond) { b1 } else { b2 };
+            let inner = b.borrow().clone();
+            eval_series(ev, &inner)
+        }
+        "else" => {
+            let b = raw_block_arg(vals, pos, "else")?;
+            if ev.last_cond == Some(true) {
+                return Ok(Value::None);
+            }
+            let inner = b.borrow().clone();
+            eval_series(ev, &inner)
+        }
+        "while" => {
+            let cond_start = *pos;
+            parse_expr(ev, vals, pos, 0)?;
+            let body = raw_block_arg(vals, pos, "while")?;
+            loop {
+                let mut p = cond_start;
+                let c = parse_expr(ev, vals, &mut p, 0)?;
+                let c = match c {
+                    Value::Block(b) => {
+                        let inner = b.borrow().clone();
+                        eval_series(ev, &inner)?
+                    }
+                    other => other,
+                };
+                if !truthy(&c) {
+                    break;
+                }
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+            }
+            Ok(Value::None)
+        }
+        "until" => {
+            let body = raw_block_arg(vals, pos, "until")?;
+            loop {
+                let inner = body.borrow().clone();
+                let v = eval_series(ev, &inner)?;
+                if truthy(&v) {
+                    break;
+                }
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+            }
+            Ok(Value::None)
+        }
+        "loop" => {
+            let n = parse_expr(ev, vals, pos, 0)?;
+            let n = as_int(&n, "loop")?;
+            let body = raw_block_arg(vals, pos, "loop")?;
+            for _ in 0..n {
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+            }
+            Ok(Value::None)
+        }
+        "repeat" => {
+            let var = match vals.get(*pos) {
+                Some(Value::Word(w)) => w.clone(),
+                _ => return Err(Error::new("repeat needs a word")),
+            };
+            *pos += 1;
+            let n = parse_expr(ev, vals, pos, 0)?;
+            let n = as_int(&n, "repeat")?;
+            let body = raw_block_arg(vals, pos, "repeat")?;
+            for i in 1..=n {
+                ev.set_word(&var, Value::Integer(i));
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+            }
+            Ok(Value::None)
+        }
+        "foreach" => {
+            let mut vars: Vec<Rc<str>> = Vec::new();
+            while let Some(Value::Word(w)) = vals.get(*pos) {
+                vars.push(w.clone());
+                *pos += 1;
+            }
+            if vars.is_empty() {
+                return Err(Error::new("foreach needs at least one word"));
+            }
+            let series = parse_expr(ev, vals, pos, 0)?;
+            let body = raw_block_arg(vals, pos, "foreach")?;
+            let items = series_items(&series)?;
+            let width = vars.len();
+            let mut k = 0;
+            while k + width <= items.len() {
+                for (j, var) in vars.iter().enumerate() {
+                    ev.set_word(var, items[k + j].clone());
+                }
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+                k += width;
+            }
+            Ok(Value::None)
+        }
+        "do" => {
+            if *pos >= vals.len() {
+                return Err(Error::new("do needs an argument"));
+            }
+            let v = vals[*pos].clone();
+            *pos += 1;
+            eval_raw(ev, &v)
+        }
+        "reduce" => {
+            let b = raw_block_arg(vals, pos, "reduce")?;
+            let inner = b.borrow().clone();
+            let mut out = Vec::new();
+            for v in &inner {
+                out.push(eval_raw(ev, v)?);
+            }
+            Ok(Value::block(out))
+        }
+        "compose" => {
+            let b = raw_block_arg(vals, pos, "compose")?;
+            let inner = b.borrow().clone();
+            let mut out = Vec::new();
+            for v in &inner {
+                match v {
+                    Value::Paren(p) => {
+                        let pi = p.borrow().clone();
+                        out.push(eval_series(ev, &pi)?);
+                    }
+                    other => out.push(other.clone()),
+                }
+            }
+            Ok(Value::block(out))
+        }
+        "break" => {
+            ev.break_requested = true;
+            Ok(Value::None)
+        }
+        "return" => {
+            let v = parse_expr(ev, vals, pos, 0)?;
+            ev.return_value = Some(v.clone());
+            Ok(v)
+        }
+        "throw" => {
+            let v = parse_expr(ev, vals, pos, 0)?;
+            Err(Error::throw(v))
+        }
+        "catch" => {
+            let b = raw_block_arg(vals, pos, "catch")?;
+            let inner = b.borrow().clone();
+            match eval_series(ev, &inner) {
+                Ok(v) => Ok(v),
+                Err(e) => match e.kind {
+                    crate::error::ErrorKind::Throw(v) => Ok(v),
+                    _ => Err(e),
+                },
+            }
+        }
+        "try" => {
+            let b = raw_block_arg(vals, pos, "try")?;
+            let inner = b.borrow().clone();
+            match eval_series(ev, &inner) {
+                Ok(v) => Ok(v),
+                Err(e) => Ok(Value::string(&e.message)),
+            }
+        }
+        "func" | "function" => {
+            let spec_b = raw_block_arg(vals, pos, "func")?;
+            let body_b = raw_block_arg(vals, pos, "func")?;
+            let spec_inner = spec_b.borrow().clone();
+            let (spec, locals, refinements) = parse_func_spec(&spec_inner)?;
+            Ok(Value::Function(Rc::new(Func {
+                name: None,
+                spec,
+                locals,
+                refinements,
+                body: body_b,
+            })))
+        }
+        "does" => {
+            let body_b = raw_block_arg(vals, pos, "does")?;
+            Ok(Value::Function(Rc::new(Func {
+                name: None,
+                spec: Vec::new(),
+                locals: Vec::new(),
+                refinements: Vec::new(),
+                body: body_b,
+            })))
+        }
+        "make" | "object" => {
+            let type_word = match vals.get(*pos) {
+                Some(Value::Word(w)) => w.to_string(),
+                _ => return Err(Error::new("make needs a datatype word")),
+            };
+            *pos += 1;
+            if type_word != "object!" {
+                return Err(Error::new(format!("make {type_word} not supported yet")));
+            }
+            let spec_b = raw_block_arg(vals, pos, "make object!")?;
+            let inner = spec_b.borrow().clone();
+            let mut obj: HashMap<String, Value> = HashMap::new();
+            for v in &inner {
+                if let Value::SetWord(w) = v {
+                    obj.insert(w.to_string(), Value::Unset);
+                }
+            }
+            let mut i = 0;
+            while i < inner.len() {
+                if let Value::SetWord(w) = &inner[i] {
+                    let mut p = i + 1;
+                    let val = parse_expr(ev, &inner, &mut p, 0)?;
+                    obj.insert(w.to_string(), val);
+                    i = p;
+                } else {
+                    i += 1;
+                }
+            }
+            Ok(Value::Object(Rc::new(std::cell::RefCell::new(obj))))
+        }
+        "use" => {
+            let vars_b = raw_block_arg(vals, pos, "use")?;
+            let vars_inner = vars_b.borrow().clone();
+            for v in &vars_inner {
+                if let Value::Word(w) = v {
+                    let w = w.clone();
+                    ev.set_word(&w, Value::Unset);
+                }
+            }
+            let body = raw_block_arg(vals, pos, "use")?;
+            let inner = body.borrow().clone();
+            eval_series(ev, &inner)
+        }
+        "quit" | "halt" => {
+            ev.halt_code = Some(0);
+            Ok(Value::None)
+        }
+        other => Err(Error::new(format!("unimplemented special form {other}"))),
+    }
+}
+
+pub fn as_int(v: &Value, ctx: &str) -> Res<i64> {
+    match v {
+        Value::Integer(i) => Ok(*i),
+        Value::Decimal(f) if f.fract() == 0.0 => Ok(*f as i64),
+        _ => Err(Error::new(format!("{ctx} needs an integer"))),
+    }
+}
+
+pub fn series_items(v: &Value) -> Res<Vec<Value>> {
+    match v {
+        Value::Block(b) => Ok(b.borrow().clone()),
+        Value::String(s) => Ok(s
+            .borrow()
+            .chars()
+            .map(Value::Char)
+            .collect()),
+        Value::Binary(b) => Ok(b.borrow().iter().map(|x| Value::Integer(*x as i64)).collect()),
+        _ => Err(Error::new("not a series")),
+    }
+}
