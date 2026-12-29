@@ -4,20 +4,15 @@ version = "0.1.0"
 edition = "2021"
 description = "A 100% REBOL v2 compatible interpreter written in Rust"
 license = "Apache-2.0"
-build = "build.rs"
 
 [[bin]]
 name = "rebol"
 path = "src/main.rs"
 
-[dependencies]
-tauri = { version = "2", optional = true }
-serde_json = { version = "1", optional = true }
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "=0.0.19", optional = true, features = ["user", "gdi"] }
 
 [features]
-gui = ["dep:tauri", "dep:serde_json", "dep:tauri-build"]
-
-[build-dependencies]
-tauri-build = { version = "2", optional = true }
+gui = ["dep:winsafe"]
 
 [dev-dependencies]
