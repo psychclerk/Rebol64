@@ -290,3 +290,17 @@ fn dictionary_sweep() {
     assert_eq!(out("?? print"), "print: print\n");
     assert_eq!(out("comment [1 / 0] print \"ok\""), "ok\n");
 }
+
+#[test]
+fn vid_layout_and_headless_view() {
+    assert_eq!(
+        out("pane: layout [text \"Hello\" button \"OK\" field \"edit me\"] print length? pane print pane/1/style print pane/2/text print pane/3/text"),
+        "3\ntext\nOK\nedit me\n"
+    );
+    let mut ev = Eval::new();
+    let r = run("view layout [button \"OK\"]", &mut ev);
+    match r {
+        Err(e) => assert!(e.message.contains("GUI") || e.message.contains("display")),
+        Ok(_) => panic!("view should fail headless"),
+    }
+}
