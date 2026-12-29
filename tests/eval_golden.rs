@@ -336,3 +336,15 @@ fn console_helper_words() {
     let _ = run("exit 3", &mut ev);
     assert_eq!(ev.halt_code, Some(3));
 }
+
+#[test]
+fn vid_layout_facets_and_size_directive() {
+    assert_eq!(out("print length? layout [size 720x500 h4 \"Hi\" text-list 100x100 data [a b] return at 20x30 area 50x50]"), "3\n");
+    assert_eq!(out("p: layout [h4 \"Hi\" text-list 100x100 data [a b]] print p/1/style"), "h4\n");
+    assert_eq!(out("p: layout [text-list data [a b]] print form p/1/data"), "a b\n");
+    assert_eq!(out("p: layout [area 50x50] print p/1/size"), "50x50\n");
+    assert_eq!(out("print block? svv/vid-words"), "true\n");
+    assert_eq!(out("print image? first next svv/image-stock"), "true\n");
+    assert_eq!(out("print tuple? red"), "true\n");
+    assert_eq!(out("f: layout [button \"OK\" [print 1]] print f/1/action/1"), "print\n");
+}
