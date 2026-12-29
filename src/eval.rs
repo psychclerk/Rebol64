@@ -283,9 +283,14 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                             return apply_func(ev, &f, args, enabled);
                         }
                         Value::Native(n) if n.special && all_words && elems.len() > 1 => {
-                            return Err(Error::new(format!(
-                                "refined special form {w} not supported"
-                            )));
+                            let preset: Vec<String> = elems[1..]
+                                .iter()
+                                .map(|e| match e {
+                                    PathElem::Word(r) => r.to_string(),
+                                    _ => String::new(),
+                                })
+                                .collect();
+                            return dispatch_special_with(ev, n.name, vals, pos, preset);
                         }
                         _ => {}
                     }
@@ -573,6 +578,10 @@ fn parse_primary_value(ev: &mut Eval, v: &Value) -> Res<Value> {
 }
 
 fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) -> Res<Value> {
+    dispatch_special_with(ev, name, vals, pos, Vec::new())
+}
+
+fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize, preset: Vec<String>) -> Res<Value> {
     *pos += 1;
     match name {
         "if" | "unless" => {
@@ -914,6 +923,37 @@ fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) 
                 }
             }
             Ok(Value::Logic(want_any == false))
+        }
+        "parse" => {
+            let mut opts = crate::parse::ParseOpts { case: false, all: false };
+            for r in &preset {
+                match r.as_ref() {
+                    "case" => opts.case = true,
+                    "all" => opts.all = true,
+                    _ => {}
+                }
+            }
+            while *pos < vals.len() {
+                if let Value::Refinement(r) = &vals[*pos] {
+                    match r.as_ref() {
+                        "case" => opts.case = true,
+                        "all" => opts.all = true,
+                        _ => {}
+                    }
+                    *pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let series = parse_arg(ev, vals, pos)?;
+            let rules_b = raw_block_arg(vals, pos, "parse")?;
+            let input = crate::parse::to_input(&series)?;
+            let rules = rules_b.borrow().clone();
+            crate::parse::run_parse(ev, &input, &rules, &opts)
+        }
+        "charset" => {
+            let v = parse_arg(ev, vals, pos)?;
+            crate::parse::build_charset(ev, &v)
         }
         "collect" => {
             let b = raw_block_arg(vals, pos, "collect")?;

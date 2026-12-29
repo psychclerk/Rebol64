@@ -196,3 +196,35 @@ fn switch_case_any_all() {
 fn collect_keep() {
     assert_eq!(out("print collect [keep 1 keep 2 + 3]"), "1 5\n");
 }
+
+#[test]
+fn parse_strings() {
+    assert_eq!(out("print parse \"hello\" [\"hello\"]"), "true\n");
+    assert_eq!(out("print parse \"hello\" [\"bye\"]"), "false\n");
+    assert_eq!(out("print parse \"abc123\" [some letter some digit]"), "true\n");
+    assert_eq!(out("print parse \"abc123\" [some digit]"), "false\n");
+    assert_eq!(out("print parse \"aXbXc\" [\"a\" some [skip] ]"), "true\n");
+    assert_eq!(out("print parse \"hello world\" [copy w to \" \" copy rest thru \"d\"] print w print rest"), "true\nhello\n world\n");
+    assert_eq!(out("print parse \"aaa\" [3 \"a\"]"), "true\n");
+    assert_eq!(out("print parse \"abc\" [\"a\" | \"b\"]"), "false\n");
+    assert_eq!(out("print parse \"abc\" [opt \"x\" \"a\" \"b\" \"c\"]"), "true\n");
+    assert_eq!(out("print parse \"abc\" [not \"x\" some skip]"), "true\n");
+}
+
+#[test]
+fn parse_case_and_all() {
+    assert_eq!(out("print parse/case \"HELLO\" [\"hello\"]"), "true\n");
+    assert_eq!(out("print parse \"HELLO\" [\"hello\"]"), "false\n");
+    assert_eq!(
+        out("r: parse/all \"a1b2c3\" [some [copy x skip]] print length? r"),
+        "6\n"
+    );
+}
+
+#[test]
+fn parse_blocks() {
+    assert_eq!(out("print parse [1 2 3] [1 2 3]"), "true\n");
+    assert_eq!(out("print parse [1 2 3] [some integer!]"), "true\n");
+    assert_eq!(out("print parse [a b c] [some word!]"), "true\n");
+    assert_eq!(out("print parse [1 2 3] [copy nums some integer!] print nums"), "true\n1 2 3\n");
+}

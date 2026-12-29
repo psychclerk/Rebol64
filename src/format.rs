@@ -36,6 +36,13 @@ pub fn mold(v: &Value) -> String {
         Value::Native(n) => n.name.to_string(),
         Value::Object(_) => "make object! [...]".to_string(),
         Value::Error(e) => format!("** {} Error: {}", e.code, e.message),
+        Value::Charset(ranges) => {
+            let chars: String = ranges
+                .iter()
+                .flat_map(|(a, b)| (*a..=*b).take(64))
+                .collect();
+            format!("charset {:?}", chars)
+        }
     }
 }
 

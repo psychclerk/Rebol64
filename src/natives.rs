@@ -457,7 +457,7 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
     a == b
 }
 
-fn type_name(v: &Value) -> &'static str {
+pub fn type_name(v: &Value) -> &'static str {
     match v {
         Value::None => "none!",
         Value::Unset => "unset!",
@@ -490,6 +490,7 @@ fn type_name(v: &Value) -> &'static str {
         Value::Native(_) => "native!",
         Value::Object(_) => "object!",
         Value::Error(_) => "error!",
+        Value::Charset(_) => "charset!",
     }
 }
 
@@ -895,6 +896,8 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "all?");
     special!(ev, "collect");
     special!(ev, "keep");
+    special!(ev, "parse");
+    special!(ev, "charset");
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);
@@ -910,6 +913,12 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "values-of", None, a1(), n_values_of);
     simple!(ev, "body-of", None, a1(), n_body_of);
     simple!(ev, "bind", None, a1(), n_bind);
+
+    for name in ["digit", "letter", "alpha", "alphanum", "whitespace", "space", "upper", "lower", "hex"] {
+        if let Some(r) = crate::parse::predefined_charset(name) {
+            ev.global.insert(name.to_string(), Value::Charset(Rc::new(r)));
+        }
+    }
 
     ev.global.insert("newline".to_string(), Value::string("\n"));
     ev.global.insert("tab".to_string(), Value::Char('\t'));
