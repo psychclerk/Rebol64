@@ -1,5 +1,5 @@
 use crate::error::{Error, Res};
-use crate::format::form;
+use crate::format::{form, mold};
 use crate::natives;
 use crate::reader;
 use crate::value::{ArgMode, ArgSpec, Func, PathElem, Value};
@@ -983,6 +983,31 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
         "charset" => {
             let v = parse_arg(ev, vals, pos)?;
             crate::parse::build_charset(ev, &v)
+        }
+        "comment" => {
+            let _ = raw_block_arg(vals, pos, "comment")?;
+            Ok(Value::None)
+        }
+        "??" => {
+            if *pos >= vals.len() {
+                return Err(Error::new("?? needs a word"));
+            }
+            let v = vals[*pos].clone();
+            *pos += 1;
+            let name = match &v {
+                Value::Word(w) => w.to_string(),
+                Value::LitWord(w) => w.to_string(),
+                other => mold(other),
+            };
+            let val = match &v {
+                Value::Word(w) => ev
+                    .lookup(w)
+                    .map(|x| mold(&x))
+                    .unwrap_or_else(|| "unset".to_string()),
+                other => mold(other),
+            };
+            ev.out.push_str(&format!("{name}: {val}\n"));
+            Ok(v)
         }
         "REBOL" => {
             let header = raw_block_arg(vals, pos, "REBOL")?;
