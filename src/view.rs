@@ -1,4 +1,6 @@
-use crate::error::{Error, Res};
+use crate::error::Res;
+#[cfg(not(feature = "gui"))]
+use crate::error::Error;
 use crate::eval::Eval;
 use crate::value::{ImageData, Value};
 use std::cell::RefCell;
