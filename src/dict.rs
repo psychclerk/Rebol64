@@ -472,17 +472,29 @@ pub fn register_extended(ev: &mut Eval) {
     pred!(ev, "unset?", Value::Unset);
     reg!(ev, "clean-path", a1(), |_ev, a| match &a[0] {
         Value::File(f) => {
-            let p = std::path::Path::new(f.as_ref());
-            let mut out = std::path::PathBuf::new();
-            for c in p.components() {
+            let rooted = f.starts_with('/') || f.starts_with('\\');
+            let mut parts: Vec<&str> = Vec::new();
+            for c in f.split(['/', '\\']) {
                 match c {
-                    std::path::Component::ParentDir => {
-                        out.pop();
-                    }
-                    other => out.push(other.as_os_str()),
+                    "" | "." => {}
+                    ".." => match parts.last() {
+                        Some(&l) if l != ".." => {
+                            parts.pop();
+                        }
+                        _ => parts.push(".."),
+                    },
+                    other => parts.push(other),
                 }
             }
-            Ok(Value::File(Rc::from(out.to_string_lossy().as_ref())))
+            let mut out = String::new();
+            if rooted {
+                out.push('/');
+            }
+            out.push_str(&parts.join("/"));
+            if out.is_empty() {
+                out.push('.');
+            }
+            Ok(Value::File(Rc::from(out)))
         }
         other => Ok(other.clone()),
     });
