@@ -15,6 +15,19 @@ rebol -c "print 1+2"  # evaluate a one-liner (like rebol --do)
 rebol -q              # quiet (no banner)
 ```
 
+### GUI (REBOL/View `view`/`layout`)
+
+Build with the `gui` feature and run on a desktop with a display:
+
+```
+cargo build --release --features gui     # Windows/macOS: window opens directly
+./target/release/rebol examples/help.r  # the classic VID help demo
+# Linux headless: xvfb-run -a ./target/release/rebol examples/help.r
+```
+
+Without `--features gui` (or without a display on Linux), `view` reports a
+clean error and all console words still work.
+
 ## Architecture
 
 ```

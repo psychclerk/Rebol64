@@ -98,36 +98,39 @@ fn main() {
     }
 
     let stdin = io::stdin();
-    let mut lock = stdin.lock();
     let mut buf = String::new();
     loop {
         print!(">> ");
         let _ = io::stdout().flush();
         buf.clear();
-        match lock.read_line(&mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                let t = buf.trim();
-                if t == "quit" || t == "halt" {
+        let n = {
+            let mut lock = stdin.lock();
+            lock.read_line(&mut buf).unwrap_or(0)
+        };
+        if n == 0 {
+            break;
+        }
+        let t = buf.trim();
+        if t == "quit" || t == "halt" {
+            break;
+        }
+        if !t.is_empty() {
+            let mut src = t.to_string();
+            while !balanced(&src) {
+                print!("... ");
+                let _ = io::stdout().flush();
+                buf.clear();
+                let n = {
+                    let mut lock = stdin.lock();
+                    lock.read_line(&mut buf).unwrap_or(0)
+                };
+                if n == 0 {
                     break;
                 }
-                if !t.is_empty() {
-                    let mut src = t.to_string();
-                    while !balanced(&src) {
-                        print!("... ");
-                        let _ = io::stdout().flush();
-                        buf.clear();
-                        match lock.read_line(&mut buf) {
-                            Ok(0) => break,
-                            Ok(_) => src.push('\n'),
-                            Err(_) => break,
-                        }
-                        src.push_str(&buf);
-                    }
-                    run_source(&src, &mut ev, true);
-                }
+                src.push('\n');
+                src.push_str(&buf);
             }
-            Err(_) => break,
+            run_source(&src, &mut ev, true);
         }
     }
 }
