@@ -195,26 +195,64 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                     set_facet(&face, "color", spec[i].clone());
                     i += 1;
                 }
+                Value::Integer(n) => {
+                    // bare integer is a width: text 62 ...
+                    fsize.0 = *n;
+                    i += 1;
+                }
                 Value::Word(w) | Value::LitWord(w) => {
                     let fw = w.to_lowercase();
                     if is_directive(&fw) {
                         break;
                     }
                     match fw.as_str() {
+                        "bold" | "italic" | "underline" => {
+                            set_facet(&face, fw.as_str(), Value::Logic(true));
+                            i += 1;
+                        }
                         "size" | "at" | "origin" | "offset" | "data" | "color" | "image"
                         | "font" | "font-size" | "react" | "words" | "options" => {
-                            i += 1;
-                            if i >= spec.len() {
-                                break;
-                            }
+                            // consume the following value if there is one that
+                            // is not another keyword; otherwise the facet word
+                            // itself is the value (e.g. a bound color word)
+                            let next_is_value = match spec.get(i + 1) {
+                                Some(Value::Word(w2)) | Some(Value::LitWord(w2)) => {
+                                    let w2l = w2.to_lowercase();
+                                    !is_directive(&w2l)
+                                        && !matches!(
+                                            w2l.as_str(),
+                                            "size" | "at" | "origin" | "offset" | "data"
+                                            | "color" | "image" | "font" | "font-size"
+                                            | "react" | "words" | "options" | "bold"
+                                            | "italic" | "underline"
+                                        )
+                                }
+                                Some(_) => true,
+                                None => false,
+                            };
                             if fw == "react" {
-                                if let Value::Block(b) = &spec[i] {
+                                if let Value::Block(b) = &spec[i + 1] {
                                     action = Some(Value::Block(b.clone()));
+                                    i += 2;
+                                } else {
                                     i += 1;
                                 }
                                 continue;
                             }
-                            let v = crate::eval::eval_expr_slice(ev, spec, &mut i)?;
+                            let v = if next_is_value {
+                                i += 1;
+                                crate::eval::eval_expr_slice(ev, spec, &mut i)?
+                            } else {
+                                let v = crate::eval::eval_expr_slice(ev, spec, &mut i)?;
+                                v
+                            };
+                            // a word facet value may itself name a color word
+                            let v = match &v {
+                                Value::Word(w2) | Value::LitWord(w2) => {
+                                    ev.lookup(w2).unwrap_or(v.clone())
+                                }
+                                _ => v,
+                            };
                             let key = if fw == "at" || fw == "origin" || fw == "offset" {
                                 "offset"
                             } else if fw == "font-size" {
@@ -228,9 +266,41 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                                     explicit_size = true;
                                 }
                             }
-                            set_facet(&face, key, v);
+                            if key == "color" {
+                                if let Value::Tuple(_) = &v {
+                                    set_facet(&face, "color", v);
+                                }
+                            } else {
+                                set_facet(&face, key, v);
+                            }
                         }
-                        _ => break,
+                        _ => {
+                            // a bare color word (red, aqua, ...) sets the color
+                            // facet; any other word starts the next face
+                            match ev.lookup(&fw) {
+                                Some(v0) => {
+                                    let v = match &v0 {
+                                        Value::Word(w2) | Value::LitWord(w2) => {
+                                            ev.lookup(w2).unwrap_or(v0.clone())
+                                        }
+                                        _ => v0,
+                                    };
+                                    match v {
+                                        Value::Tuple(_) => {
+                                            set_facet(&face, "color", v);
+                                            i += 1;
+                                        }
+                                        Value::Pair(x, y) => {
+                                            fsize = (x, y);
+                                            explicit_size = true;
+                                            i += 1;
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -278,10 +348,10 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
 
 fn default_size(style: &str) -> (i64, i64) {
     match style.to_lowercase().as_str() {
-        "h1" => (300, 34),
-        "h2" => (260, 30),
-        "h3" => (220, 26),
-        "h4" => (200, 24),
+        "h1" => (40, 34),
+        "h2" => (40, 30),
+        "h3" => (40, 26),
+        "h4" => (40, 24),
         "area" => (200, 100),
         "text-list" | "drop-list" => (120, 100),
         "image" | "box" | "panel" => (24, 24),
@@ -358,6 +428,8 @@ pub fn make_svv() -> Value {
 pub fn set_face(_ev: &mut Eval, face: &Value, val: &Value) -> Res<Value> {
     if let Value::Object(_) = face {
         set_facet(face, "text", val.clone());
+        #[cfg(all(feature = "gui", windows))]
+        crate::win_ui::on_face_text(face, val);
     }
     Ok(face.clone())
 }
@@ -381,6 +453,8 @@ pub fn center_face(_ev: &mut Eval, pane: &Value) -> Res<Value> {
 
 pub fn show_hide(_ev: &mut Eval, face: &Value, visible: bool) -> Res<Value> {
     set_facet(face, "visible", Value::Logic(visible));
+    #[cfg(all(feature = "gui", windows))]
+    crate::win_ui::on_face_visible(face, visible);
     Ok(face.clone())
 }
 

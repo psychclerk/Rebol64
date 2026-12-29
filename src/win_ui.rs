@@ -26,6 +26,7 @@ thread_local! {
     static EV_PTR: Cell<*mut Eval> = const { Cell::new(std::ptr::null_mut()) };
     static FACES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static CTRLS: RefCell<HashMap<isize, usize>> = RefCell::new(HashMap::new());
+    static ID2HWND: RefCell<HashMap<isize, HWND>> = RefCell::new(HashMap::new());
     static CLASS_ATOM: Cell<u16> = const { Cell::new(0) };
 }
 
@@ -74,9 +75,43 @@ fn face_facet(face: &Value, key: &str) -> Option<Value> {
 }
 
 fn facet_str(face: &Value, key: &str) -> String {
-    face_facet(face, key)
-        .map(|v| crate::format::form(&v))
-        .unwrap_or_default()
+    match face_facet(face, key) {
+        Some(Value::None) | None => String::new(),
+        Some(v) => crate::format::form(&v),
+    }
+}
+
+fn face_ctrl_id(face: &Value) -> Option<isize> {
+    FACES.with(|f| {
+        f.borrow()
+            .iter()
+            .position(|x| matches!((x, face), (Value::Object(a), Value::Object(b)) if Rc::ptr_eq(a, b)))
+            .map(|i| (100 + i) as isize)
+    })
+}
+
+fn ctrl_hwnd(id: isize) -> Option<HWND> {
+    ID2HWND.with(|m| m.borrow().get(&id).map(|h| unsafe { h.raw_copy() }))
+}
+
+pub fn on_face_text(face: &Value, val: &Value) {
+    if let Some(id) = face_ctrl_id(face) {
+        if let Some(hwnd) = ctrl_hwnd(id) {
+            let s = crate::format::form(val);
+            let ws = WString::from_str(&s);
+            let _ = unsafe {
+                hwnd.SendMessage(WndMsg::new(co::WM::from_raw(0x000C), 0, ws.as_ptr() as isize))
+            };
+        }
+    }
+}
+
+pub fn on_face_visible(face: &Value, visible: bool) {
+    if let Some(id) = face_ctrl_id(face) {
+        if let Some(hwnd) = ctrl_hwnd(id) {
+            hwnd.ShowWindow(if visible { co::SW::SHOW } else { co::SW::HIDE });
+        }
+    }
 }
 
 fn facet_pair(face: &Value, key: &str, def: (i64, i64)) -> (i64, i64) {
@@ -410,6 +445,7 @@ pub fn run_app(ev: &mut Eval, pane: &Value, title: String) -> Res<Value> {
 
     EV_PTR.with(|p| p.set(std::ptr::null_mut()));
     CTRLS.with(|c| c.borrow_mut().clear());
+    ID2HWND.with(|m| m.borrow_mut().clear());
     result
 }
 
@@ -470,6 +506,9 @@ fn run_app_inner(faces: &[Value], title: &str) -> Res<Value> {
         CTRLS.with(|c| {
             c.borrow_mut().insert(ctrl.ptr() as isize, i);
             c.borrow_mut().insert(id as isize, i);
+        });
+        ID2HWND.with(|m| {
+            m.borrow_mut().insert(id as isize, ctrl);
         });
     }
 
