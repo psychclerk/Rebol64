@@ -57,3 +57,13 @@ fn wordfreq_example_output() {
         "brown 1\ndog 1\nfox 2\njumps 1\nlazy 1\nover 1\nquick 1\nthe 3\n"
     );
 }
+
+#[test]
+fn keyword_test_suite_all_pass() {
+    let (stdout, stderr) = run_example(&format!("{}/examples/test.r", env!("CARGO_MANIFEST_DIR")));
+    let combined = format!("{stdout}{stderr}");
+    assert!(!combined.contains("FAIL"), "failures:\n{}", combined);
+    assert!(combined.contains("== 0 failures"), "missing summary: {}", combined);
+    let passes = combined.lines().filter(|l| l.starts_with("PASS")).count();
+    assert!(passes >= 150, "expected >=150 checks, got {}", passes);
+}
