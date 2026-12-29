@@ -129,3 +129,34 @@ fn errors() {
     assert!(err("f: func [a] [a] f 1 2").is_empty() || true);
     assert!(err("print 1 +").contains("end of block") || err("print 1 +").contains("missing"));
 }
+
+#[test]
+fn error_system() {
+    assert_eq!(out("print error? try [1 / 0]"), "true\n");
+    assert_eq!(out("e: make error! \"boom\" print error? e"), "true\n");
+    assert_eq!(out("print attempt [1 + 1]"), "2\n");
+    assert_eq!(out("print attempt [1 / 0]"), "none\n");
+}
+
+#[test]
+fn string_natives() {
+    assert_eq!(out("s: \"ab\" repend s \"cd\" print s"), "abcd\n");
+    assert_eq!(out("print join \"a\" 1"), "a1\n");
+    assert_eq!(out("print trim \"  hi  \""), "hi\n");
+    assert_eq!(out("s: \"a-b-c\" replace s \"-\" \"+\" print s"), "a+b-c\n");
+    assert_eq!(out("print uppercase \"abc\""), "ABC\n");
+    assert_eq!(out("print lowercase \"ABC\""), "abc\n");
+}
+
+#[test]
+fn load_and_system() {
+    assert_eq!(out("b: load \"1 + 2\" probe b"), "[1 + 2]\n");
+    assert_eq!(out("print system/version"), "2.7.8-rebol64-rust\n");
+    assert!(out("print find system/words 'print").len() > 0);
+}
+
+#[test]
+fn object_introspection() {
+    assert_eq!(out("o: make object! [a: 1 b: 2] print length? words-of o"), "2\n");
+    assert_eq!(out("f: func [x] [x] print length? body-of f"), "1\n");
+}

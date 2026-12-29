@@ -1,4 +1,5 @@
 use crate::error::{Error, Res};
+use crate::format::form;
 use crate::natives;
 use crate::reader;
 use crate::value::{ArgMode, ArgSpec, Func, PathElem, Value};
@@ -202,11 +203,19 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                     return dispatch_special(ev, n.name, vals, pos);
                 }
                 Value::Native(n) => {
+                    if *pos + 1 >= vals.len() {
+                        *pos += 1;
+                        return Ok(Value::Native(n));
+                    }
                     let (args, _enabled, new_pos) = gather_args(ev, &n.spec, vals, *pos)?;
                     *pos = new_pos;
                     return (n.f)(ev, args);
                 }
                 Value::Function(f) => {
+                    if *pos + 1 >= vals.len() {
+                        *pos += 1;
+                        return Ok(Value::Function(f));
+                    }
                     let (args, enabled, new_pos) = gather_args(ev, &f.spec, vals, *pos)?;
                     *pos = new_pos;
                     return apply_func(ev, &f, args, enabled);
@@ -752,7 +761,10 @@ fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) 
             let inner = b.borrow().clone();
             match eval_series(ev, &inner) {
                 Ok(v) => Ok(v),
-                Err(e) => Ok(Value::string(&e.message)),
+                Err(e) => Ok(Value::Error(Rc::new(crate::value::ErrorV {
+                    code: Rc::from("script"),
+                    message: e.message,
+                }))),
             }
         }
         "func" | "function" => {
@@ -784,6 +796,17 @@ fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) 
                 _ => return Err(Error::new("make needs a datatype word")),
             };
             *pos += 1;
+            if type_word == "error!" {
+                if *pos >= vals.len() {
+                    return Err(Error::new("make error! needs a message"));
+                }
+                let msg = form(&vals[*pos]);
+                *pos += 1;
+                return Ok(Value::Error(Rc::new(crate::value::ErrorV {
+                    code: Rc::from("user"),
+                    message: msg,
+                })));
+            }
             if type_word != "object!" {
                 return Err(Error::new(format!("make {type_word} not supported yet")));
             }

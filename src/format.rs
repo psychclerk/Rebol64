@@ -35,6 +35,7 @@ pub fn mold(v: &Value) -> String {
         Value::Function(f) => format!("func [{}] [...]", spec_mold(&f.spec)),
         Value::Native(n) => n.name.to_string(),
         Value::Object(_) => "make object! [...]".to_string(),
+        Value::Error(e) => format!("** {} Error: {}", e.code, e.message),
     }
 }
 
