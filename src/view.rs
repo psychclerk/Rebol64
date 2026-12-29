@@ -40,12 +40,15 @@ fn set_facet(face: &Value, key: &str, v: Value) {
 }
 
 fn is_directive(w: &str) -> bool {
-    matches!(w, "return" | "across" | "back" | "space" | "pad" | "at" | "origin")
+    matches!(w, "return" | "across" | "back" | "space" | "pad" | "at" | "origin" | "size")
 }
 
 pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
     let mut faces: Vec<Value> = Vec::new();
     let mut i = 0;
+    let mut cursor = (0i64, 0i64);
+    let mut horizontal = false;
+    let line_h = 24i64;
     while i < spec.len() {
         let style = match &spec[i] {
             Value::Word(w) => Some(w.to_string()),
@@ -53,27 +56,46 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
             _ => None,
         };
         let style = match style {
-            Some(s)
-                if !is_directive(&s.to_lowercase())
-                    && !(s.to_lowercase() == "size"
-                        && matches!(spec.get(i + 1), Some(Value::Pair(_, _)))) =>
-            {
-                s
-            }
+            Some(s) if !is_directive(&s.to_lowercase()) => s,
             Some(s) => {
-                let s = s.to_lowercase();
-                if s == "size" && matches!(spec.get(i + 1), Some(Value::Pair(_, _))) {
-                    i += 2;
-                    continue;
-                }
-                if s == "space" || s == "at" || s == "origin" {
-                    if matches!(spec.get(i + 1), Some(Value::Pair(_, _))) {
-                        i += 2;
-                    } else {
+                let sl = s.to_lowercase();
+                match sl.as_str() {
+                    "size" => {
+                        if matches!(spec.get(i + 1), Some(Value::Pair(_, _))) {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    "at" | "origin" => {
+                        if let Some(Value::Pair(x, y)) = spec.get(i + 1) {
+                            cursor = (*x, *y);
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    "space" => {
+                        if let Some(Value::Pair(x, y)) = spec.get(i + 1) {
+                            cursor.0 += x;
+                            cursor.1 += y;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    "return" => {
+                        cursor = (0, cursor.1 + line_h);
+                        horizontal = false;
                         i += 1;
                     }
-                } else {
-                    i += 1;
+                    "across" => {
+                        horizontal = true;
+                        i += 1;
+                    }
+                    _ => {
+                        i += 1;
+                    }
                 }
                 continue;
             }
@@ -88,7 +110,9 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
         };
         i += 1;
         let face = make_face(&style.to_lowercase());
+        set_facet(&face, "offset", Value::Pair(cursor.0, cursor.1));
         let mut action: Option<Value> = None;
+        let mut fsize = (80i64, line_h);
         while i < spec.len() {
             match &spec[i] {
                 Value::String(t) => {
@@ -97,6 +121,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                 }
                 Value::Pair(w, h) => {
                     set_facet(&face, "size", Value::Pair(*w, *h));
+                    fsize = (*w, *h);
                     i += 1;
                 }
                 Value::Block(b) => {
@@ -105,6 +130,10 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                 }
                 Value::Image(_) => {
                     set_facet(&face, "image", spec[i].clone());
+                    if let Value::Image(im) = &spec[i] {
+                        let im = im.borrow();
+                        fsize = (im.width as i64, im.height as i64);
+                    }
                     i += 1;
                 }
                 Value::Tuple(_) => {
@@ -138,6 +167,11 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                             } else {
                                 fw.as_str()
                             };
+                            if key == "size" {
+                                if let Value::Pair(w2, h2) = &v {
+                                    fsize = (*w2, *h2);
+                                }
+                            }
                             set_facet(&face, key, v);
                         }
                         _ => break,
@@ -150,6 +184,11 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
         }
         if let Some(a) = action {
             set_facet(&face, "action", a);
+        }
+        if horizontal {
+            cursor.0 += fsize.0 + 4;
+        } else {
+            cursor.1 += fsize.1.max(line_h);
         }
         faces.push(face);
     }
@@ -312,14 +351,24 @@ fn run_window(ev: &mut Eval, pane: &Value) -> Res<Value> {
         Value::Block(b) => b.borrow().clone(),
         _ => vec![pane.clone()],
     };
-    let mut win_size = egui::vec2(640.0, 480.0);
+    let mut extent = (640i64, 480i64);
     for f in &faces {
         if let Value::Object(o) = f {
-            if let Some(Value::Pair(w, h)) = o.borrow().get("size") {
-                win_size = egui::vec2(*w as f32, *h as f32);
+            let o = o.borrow();
+            let (mut w, mut h) = (0i64, 0i64);
+            if let Some(Value::Pair(x, y)) = o.get("offset") {
+                w += x;
+                h += y;
             }
+            if let Some(Value::Pair(x, y)) = o.get("size") {
+                w += x;
+                h += y;
+            }
+            extent.0 = extent.0.max(w + 20);
+            extent.1 = extent.1.max(h + 20);
         }
     }
+    let win_size = egui::vec2(extent.0 as f32, extent.1 as f32);
     let app = ViewApp {
         ev: std::rc::Rc::new(std::cell::RefCell::new(Eval::new())),
         faces,
@@ -403,121 +452,127 @@ impl eframe::App for ViewApp {
                 self.dispatch_key(c);
             }
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let faces = self.faces.clone();
-            for face in &faces {
-                let Value::Object(o) = face else { continue };
+        let faces = self.faces.clone();
+        for face in &faces {
+            let Value::Object(o) = face else { continue };
+            let (style, text, color, size, offset, action, data, image) = {
                 let o = o.borrow();
-                let style = o
-                    .get("style")
-                    .map(|v| crate::format::form(v))
-                    .unwrap_or_default();
-                let text = o
-                    .get("text")
-                    .map(|v| crate::format::form(v))
-                    .unwrap_or_default();
-                let color = o.get("color").and_then(color32);
-                let size = match o.get("size") {
-                    Some(Value::Pair(w, h)) => Some(egui::vec2(*w as f32, *h as f32)),
-                    _ => None,
-                };
-                let offset = match o.get("offset") {
-                    Some(Value::Pair(x, y)) => egui::vec2(*x as f32, *y as f32),
-                    _ => egui::vec2(0.0, 0.0),
-                };
-                let rich = |t: &str| {
-                    let mut r = egui::RichText::new(t);
-                    if let Some(c) = color {
-                        r = r.color(c);
-                    }
-                    r
-                };
-                if offset.x > 0.0 || offset.y > 0.0 {
-                    ui.allocate_space(offset);
+                (
+                    o.get("style").map(|v| crate::format::form(v)).unwrap_or_default(),
+                    o.get("text").map(|v| crate::format::form(v)).unwrap_or_default(),
+                    o.get("color").and_then(color32),
+                    o.get("size").cloned(),
+                    o.get("offset").cloned(),
+                    o.get("action").cloned(),
+                    o.get("data").cloned(),
+                    o.get("image").cloned(),
+                )
+            };
+            let (ox, oy) = match &offset {
+                Some(Value::Pair(x, y)) => (*x as f32, *y as f32),
+                _ => (0.0, 0.0),
+            };
+            let default_size = match style.as_str() {
+                "button" => (90.0, 26.0),
+                "field" => (200.0, 26.0),
+                "area" => (300.0, 120.0),
+                "text-list" | "drop-list" => (150.0, 200.0),
+                "image" => (24.0, 24.0),
+                _ => ((text.len().max(4) as f32 * 8.0).min(500.0), 22.0),
+            };
+            let (sw, sh) = match &size {
+                Some(Value::Pair(w, h)) => (*w as f32, *h as f32),
+                _ => default_size,
+            };
+            let rich = |t: &str| {
+                let mut r = egui::RichText::new(t);
+                if let Some(c) = color {
+                    r = r.color(c);
                 }
-                match style.as_str() {
-                    "h1" => {
-                        ui.add(egui::Label::new(rich(&if text.is_empty() { style.clone() } else { text }).heading()).selectable(false));
-                    }
-                    "h2" => {
-                        ui.add(egui::Label::new(rich(&text).size(22.0).strong()).selectable(false));
-                    }
-                    "h3" | "h4" => {
-                        ui.add(egui::Label::new(rich(&text).size(17.0).strong()).selectable(false));
-                    }
-                    "bold" => {
-                        ui.add(egui::Label::new(rich(&text).strong()).selectable(false));
-                    }
-                    "underline" => {
-                        ui.add(egui::Label::new(rich(&text).underline()).selectable(false));
-                    }
-                    "button" => {
-                        let label = if text.is_empty() { "button".to_string() } else { text.clone() };
-                        if ui.add_sized(size.unwrap_or(egui::vec2(80.0, 24.0)), egui::Button::new(rich(&label))).clicked() {
-                            let action = o.get("action").cloned();
-                            drop(o);
-                            if let Some(a) = action {
-                                self.run_action(face, &a, None);
-                                return;
-                            }
-                            continue;
+                r
+            };
+            let origin = ui.next_widget_position() + egui::vec2(ox, oy);
+            let rect = egui::Rect::from_min_size(origin, egui::vec2(sw, sh));
+            match style.as_str() {
+                "h1" => {
+                    ui.put(rect, egui::Label::new(rich(&text).heading()).selectable(false));
+                }
+                "h2" => {
+                    ui.put(rect, egui::Label::new(rich(&text).size(22.0).strong()).selectable(false));
+                }
+                "h3" | "h4" => {
+                    ui.put(rect, egui::Label::new(rich(&text).size(17.0).strong()).selectable(false));
+                }
+                "bold" => {
+                    ui.put(rect, egui::Label::new(rich(&text).strong()).selectable(false));
+                }
+                "underline" => {
+                    ui.put(rect, egui::Label::new(rich(&text).underline()).selectable(false));
+                }
+                "button" => {
+                    let label = if text.is_empty() { "button".to_string() } else { text.clone() };
+                    let resp = ui.put(rect, egui::Button::new(rich(&label)));
+                    if resp.clicked() {
+                        if let Some(a) = action {
+                            self.run_action(face, &a, None);
                         }
                     }
-                    "field" => {
-                        let mut t = text.clone();
-                        let w = size.map(|s| s.x).unwrap_or(200.0);
-                        ui.add_sized(egui::vec2(w, 24.0), egui::TextEdit::singleline(&mut t));
-                    }
-                    "area" => {
-                        let mut t = text.clone();
-                        let s = size.unwrap_or(egui::vec2(300.0, 100.0));
-                        ui.add_sized(s, egui::TextEdit::multiline(&mut t));
-                    }
-                    "text-list" | "drop-list" => {
-                        let data = o.get("data").cloned();
-                        let action = o.get("action").cloned();
-                        if let Some(Value::Block(d)) = data {
-                            let items = d.borrow().clone();
-                            drop(o);
-                            for item in &items {
-                                let label = crate::format::form(item);
-                                let resp = ui.add(egui::Label::new(rich(&label)).selectable(true));
-                                if resp.clicked() {
-                                    if let Some(a) = &action {
-                                        let a = a.clone();
-                                        self.run_action(face, &a, Some(item.clone()));
-                                        return;
-                                    }
+                }
+                "field" => {
+                    let mut t = text.clone();
+                    ui.put(rect, egui::TextEdit::singleline(&mut t).desired_width(sw));
+                }
+                "area" => {
+                    let mut t = text.clone();
+                    ui.put(rect, egui::TextEdit::multiline(&mut t).desired_width(sw).desired_rows(((sh / 20.0) as usize).max(2)));
+                }
+                "text-list" | "drop-list" => {
+                    if let Some(Value::Block(d)) = &data {
+                        let items = d.borrow().clone();
+                        let row_h = 20.0f32;
+                        for (idx, item) in items.iter().enumerate() {
+                            let r = egui::Rect::from_min_size(
+                                origin + egui::vec2(0.0, idx as f32 * row_h),
+                                egui::vec2(sw, row_h),
+                            );
+                            let resp = ui.put(r, egui::Label::new(rich(&crate::format::form(item))).selectable(true));
+                            if resp.clicked() {
+                                if let Some(a) = &action {
+                                    let a = a.clone();
+                                    self.run_action(face, &a, Some(item.clone()));
                                 }
                             }
-                            continue;
                         }
                     }
-                    "image" => {
-                        if let Some(Value::Image(img)) = o.get("image") {
-                            let img = img.borrow();
-                            let ci = egui::ColorImage::from_rgba_unmultiplied(
-                                [img.width as usize, img.height as usize],
-                                &img.rgba,
-                            );
-                            let tex = ui.ctx().load_texture(
-                                format!("img-{}-{}", img.width, img.height),
-                                ci,
-                                Default::default(),
-                            );
-                            ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                }
+                "image" => {
+                    if let Some(Value::Image(img)) = &image {
+                        let img = img.borrow();
+                        let ci = egui::ColorImage::from_rgba_unmultiplied(
+                            [img.width as usize, img.height as usize],
+                            &img.rgba,
+                        );
+                        let tex = ui.ctx().load_texture(
+                            format!("img-{}-{}", img.width, img.height),
+                            ci,
+                            Default::default(),
+                        );
+                        ui.put(
+                            rect,
+                            egui::Image::new(egui::load::SizedTexture::new(
                                 tex.id(),
                                 egui::vec2(img.width as f32, img.height as f32),
-                            )));
-                        }
+                            )),
+                        );
                     }
-                    _ => {
-                        if !text.is_empty() {
-                            ui.add(egui::Label::new(rich(&text)).selectable(false));
-                        }
+                }
+                _ => {
+                    if !text.is_empty() {
+                        ui.put(rect, egui::Label::new(rich(&text)).selectable(false));
                     }
                 }
             }
-        });
+        }
+        ui.allocate_space(egui::vec2(0.0, 600.0));
     }
 }
