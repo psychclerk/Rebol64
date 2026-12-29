@@ -434,14 +434,20 @@ fn n_select(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_sort(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let rev = matches!(a.get(1), Some(Value::Logic(true)));
     match &a[0] {
         Value::Block(b) => {
             let mut b = b.borrow_mut();
             b.sort_by(|x, y| {
-                if is_num(x) && is_num(y) {
+                let ord = if is_num(x) && is_num(y) {
                     num(x).unwrap().partial_cmp(&num(y).unwrap()).unwrap()
                 } else {
                     mold(x).cmp(&mold(y))
+                };
+                if rev {
+                    ord.reverse()
+                } else {
+                    ord
                 }
             });
             Ok(a[0].clone())
@@ -828,6 +834,127 @@ fn n_delete(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     }
 }
 
+fn n_sqrt(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let x = num(&a[0])?;
+    if x < 0.0 {
+        return Err(Error::new("sqrt of negative"));
+    }
+    Ok(Value::Decimal(x.sqrt()))
+}
+fn n_round(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let x = num(&a[0])?;
+    Ok(Value::Integer(x.round() as i64))
+}
+fn n_zero_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(num(&a[0])? == 0.0))
+}
+fn n_positive_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(num(&a[0])? > 0.0))
+}
+fn n_negative_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(num(&a[0])? < 0.0))
+}
+fn n_even_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(crate::eval::as_int(&a[0], "even?")? % 2 == 0))
+}
+fn n_odd_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(crate::eval::as_int(&a[0], "odd?")? % 2 != 0))
+}
+fn n_split(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::String(s) => {
+            let delim = form(&a[1]);
+            let parts: Vec<Value> = s
+                .borrow()
+                .split(&delim)
+                .map(|p| Value::string(p))
+                .collect();
+            Ok(Value::block(parts))
+        }
+        Value::Block(b) => {
+            let mut out: Vec<Value> = Vec::new();
+            let mut cur: Vec<Value> = Vec::new();
+            for v in b.borrow().iter() {
+                if values_equal(v, &a[1]) {
+                    out.push(Value::block(std::mem::take(&mut cur)));
+                } else {
+                    cur.push(v.clone());
+                }
+            }
+            out.push(Value::block(cur));
+            Ok(Value::block(out))
+        }
+        _ => Err(Error::new("split needs a series")),
+    }
+}
+fn n_unique(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            let mut seen: Vec<Value> = Vec::new();
+            b.retain(|v| {
+                if seen.iter().any(|s| values_equal(s, v)) {
+                    false
+                } else {
+                    seen.push(v.clone());
+                    true
+                }
+            });
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("unique needs a block")),
+    }
+}
+fn n_change(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            if !b.is_empty() {
+                b[0] = a[1].clone();
+            }
+            Ok(a[0].clone())
+        }
+        Value::String(s) => {
+            let mut s = s.borrow_mut();
+            if !s.is_empty() {
+                s.remove(0);
+                s.insert_str(0, &form(&a[1]));
+            }
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("change needs a series")),
+    }
+}
+fn n_at(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_skip(ev, a)
+}
+fn n_to_integer(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Integer(num(&a[0])? as i64))
+}
+fn n_to_decimal(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Decimal(num(&a[0])?))
+}
+macro_rules! type_pred {
+    ($ev:expr, $name:expr, $pat:pat) => {
+        simple!($ev, $name, None, a1(), |ev, a| {
+            let _ = ev;
+            Ok(Value::Logic(matches!(a[0], $pat)))
+        });
+    };
+}
+
 fn make_system_object(ev: &Eval) -> Value {
     let mut obj: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     obj.insert(
@@ -857,9 +984,14 @@ fn make_system_object(ev: &Eval) -> Value {
     Value::Object(Rc::new(RefCell::new(obj)))
 }
 
+fn a2() -> Vec<ArgSpec> {
+    vec![ArgSpec::eval("a"), ArgSpec::eval("b")]
+}
+fn a1() -> Vec<ArgSpec> {
+    vec![ArgSpec::eval("value")]
+}
+
 pub fn register(ev: &mut Eval) {
-    let a2 = || vec![ArgSpec::eval("a"), ArgSpec::eval("b")];
-    let a1 = || vec![ArgSpec::eval("value")];
 
     simple!(ev, "+", op("+", 5), a2(), n_add);
     simple!(ev, "-", op("-", 5), a2(), n_sub);
@@ -924,7 +1056,6 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "reverse", None, a1(), n_reverse);
     simple!(ev, "find", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_find);
     simple!(ev, "select", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_select);
-    simple!(ev, "sort", None, a1(), n_sort);
 
     special!(ev, "if");
     special!(ev, "unless");
@@ -960,6 +1091,8 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "parse");
     special!(ev, "charset");
     special!(ev, "REBOL");
+    special!(ev, "comment");
+    special!(ev, "??");
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);
@@ -979,6 +1112,32 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "write", None, vec![ArgSpec::eval("file"), ArgSpec::eval("data")], n_write);
     simple!(ev, "exists?", None, a1(), n_exists);
     simple!(ev, "delete", None, a1(), n_delete);
+    simple!(ev, "sqrt", None, a1(), n_sqrt);
+    simple!(ev, "round", None, a1(), n_round);
+    simple!(ev, "zero?", None, a1(), n_zero_q);
+    simple!(ev, "positive?", None, a1(), n_positive_q);
+    simple!(ev, "negative?", None, a1(), n_negative_q);
+    simple!(ev, "even?", None, a1(), n_even_q);
+    simple!(ev, "odd?", None, a1(), n_odd_q);
+    simple!(ev, "split", None, vec![ArgSpec::eval("series"), ArgSpec::eval("delimiter")], n_split);
+    simple!(ev, "unique", None, a1(), n_unique);
+    simple!(ev, "change", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_change);
+    simple!(ev, "at", None, vec![ArgSpec::eval("series"), ArgSpec::eval("offset")], n_at);
+    simple!(ev, "to-integer", None, a1(), n_to_integer);
+    simple!(ev, "to-decimal", None, a1(), n_to_decimal);
+    type_pred!(ev, "block?", Value::Block(_));
+    type_pred!(ev, "string?", Value::String(_));
+    type_pred!(ev, "integer?", Value::Integer(_));
+    type_pred!(ev, "decimal?", Value::Decimal(_));
+    type_pred!(ev, "word?", Value::Word(_));
+    type_pred!(ev, "logic?", Value::Logic(_));
+    type_pred!(ev, "none?", Value::None);
+    type_pred!(ev, "function?", Value::Function(_));
+    type_pred!(ev, "native?", Value::Native(_));
+    type_pred!(ev, "object?", Value::Object(_));
+    type_pred!(ev, "char?", Value::Char(_));
+    type_pred!(ev, "series?", Value::Block(_) | Value::String(_) | Value::Binary(_));
+    simple!(ev, "sort", None, vec![ArgSpec::eval("series"), ArgSpec::refined("rev", "reverse", ArgMode::Eval)], n_sort);
 
     for name in ["digit", "letter", "alpha", "alphanum", "whitespace", "space", "upper", "lower", "hex"] {
         if let Some(r) = crate::parse::predefined_charset(name) {

@@ -18,7 +18,12 @@ fn run_source(src: &str, ev: &mut eval::Eval, echo: bool) {
         Err(e) => {
             print!("{}", ev.out);
             ev.out.clear();
-            eprintln!("{e}", e = e.message);
+            match e.kind {
+                rebol64::error::ErrorKind::Throw(_) => eprintln!("** Throw: {}", e.message),
+                rebol64::error::ErrorKind::Normal => {
+                    eprintln!("** Script Error: {}", e.message)
+                }
+            }
         }
     }
     if let Some(code) = ev.halt_code {

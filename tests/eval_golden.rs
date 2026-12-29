@@ -267,3 +267,26 @@ fn end_to_end_wordfreq_example() {
         "brown 1\ndog 1\nfox 2\njumps 1\nlazy 1\nover 1\nquick 1\nthe 3\n"
     );
 }
+
+#[test]
+fn dictionary_sweep() {
+    assert_eq!(out("print sqrt 16.0"), "4.0\n");
+    assert_eq!(out("print round 2.7"), "3\n");
+    assert_eq!(out("print zero? 0"), "true\n");
+    assert_eq!(out("print (positive? 3)"), "true\n");
+    assert_eq!(out("print (negative? -3)"), "true\n");
+    assert_eq!(out("print (even? 4)"), "true\n");
+    assert_eq!(out("print (odd? 3)"), "true\n");
+    assert_eq!(out("print split \"a,b,c\" \",\""), "a b c\n");
+    assert_eq!(out("b: [1 2 1 3 2] unique b print b"), "1 2 3\n");
+    assert_eq!(out("b: [1 2 3] change b 9 print b"), "9 2 3\n");
+    assert_eq!(out("print at [a b c] 2"), "b c\n");
+    assert_eq!(out("print to-integer 3.9"), "3\n");
+    assert_eq!(out("print to-decimal 3"), "3.0\n");
+    assert_eq!(out("print block? []"), "true\n");
+    assert_eq!(out("print string? \"x\""), "true\n");
+    assert_eq!(out("print (series? [1])"), "true\n");
+    assert_eq!(out("b: [3 1 2] sort/reverse b print b"), "3 2 1\n");
+    assert_eq!(out("?? print"), "print: print\n");
+    assert_eq!(out("comment [1 / 0] print \"ok\""), "ok\n");
+}
