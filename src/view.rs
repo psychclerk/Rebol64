@@ -50,6 +50,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
     let mut i = 0;
     let mut cursor = (0i64, 0i64);
     let mut horizontal = false;
+    let mut row_h = 0i64;
     let line_h = 24i64;
     while i < spec.len() {
         let style = match &spec[i] {
@@ -72,6 +73,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                     "at" | "origin" => {
                         if let Some(Value::Pair(x, y)) = spec.get(i + 1) {
                             cursor = (*x, *y);
+                            row_h = 0;
                             i += 2;
                         } else {
                             i += 1;
@@ -87,7 +89,8 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                         }
                     }
                     "return" => {
-                        cursor = (0, cursor.1 + line_h);
+                        cursor = (0, cursor.1 + row_h.max(line_h));
+                        row_h = 0;
                         horizontal = false;
                         i += 1;
                     }
@@ -197,6 +200,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
         }
         if horizontal {
             cursor.0 += fsize.0 + 4;
+            row_h = row_h.max(fsize.1);
         } else {
             cursor.1 += fsize.1.max(line_h);
         }

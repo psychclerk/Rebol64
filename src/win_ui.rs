@@ -30,6 +30,19 @@ thread_local! {
 }
 
 const CLASS_NAME: &str = "Rebol64Window";
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
+}
+
+fn make_dpi_aware() {
+    // Prefer per-monitor v2; fall back to system DPI aware.
+    if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } == 0 {
+        let _ = winsafe::SetProcessDPIAware();
+    }
+}
 const LB_ADDSTRING: u16 = 0x0180;
 const LB_GETCURSEL: u16 = 0x0188;
 const WM_SETFONT: u16 = 0x0030;
@@ -240,6 +253,16 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: co::WM, wparam: usize, lparam: isiz
             dispatch_key(wparam);
             0
         }
+        co::WM::DPICHANGED => {
+            let rc = unsafe { *(lparam as *const RECT) };
+            let _ = hwnd.SetWindowPos(
+                winsafe::HwndPlace::Place(co::HWND_PLACE::TOP),
+                winsafe::POINT::new(rc.left, rc.top),
+                winsafe::SIZE::new(rc.right - rc.left, rc.bottom - rc.top),
+                co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+            );
+            0
+        }
         co::WM::CLOSE => {
             let _ = hwnd.DestroyWindow();
             0
@@ -390,6 +413,7 @@ pub fn run_app(ev: &mut Eval, pane: &Value, title: String) -> Res<Value> {
 }
 
 fn run_app_inner(faces: &[Value], title: &str) -> Res<Value> {
+    make_dpi_aware();
     let hinst = HINSTANCE::GetModuleHandle(None)
         .map_err(|e| Error::new(format!("GetModuleHandle failed: {e}")))?;
     let atom = register_class(&hinst)?;
