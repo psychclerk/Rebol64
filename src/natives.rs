@@ -56,6 +56,9 @@ fn n_mul(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     binary_math(ev, a, |x, y| x * y, false)
 }
 fn n_div(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    if num(&a[1])? == 0.0 {
+        return Err(Error::new("divide by zero"));
+    }
     binary_math(ev, a, |x, y| x / y, true)
 }
 fn n_fdiv(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
@@ -486,6 +489,7 @@ fn type_name(v: &Value) -> &'static str {
         Value::Function(_) => "function!",
         Value::Native(_) => "native!",
         Value::Object(_) => "object!",
+        Value::Error(_) => "error!",
     }
 }
 
@@ -644,6 +648,153 @@ fn op(name: &str, prec: u8) -> Option<u8> {
     Some(prec)
 }
 
+fn n_repend(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_append(ev, a.clone())?;
+    Ok(a[1].clone())
+}
+fn n_join(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::string(&format!("{}{}", form(&a[0]), form(&a[1]))))
+}
+fn n_trim(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::String(s) => Ok(Value::string(s.borrow().trim())),
+        _ => Err(Error::new("trim needs a string")),
+    }
+}
+fn n_replace(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::String(s) => {
+            let needle = form(&a[1]);
+            let repl = form(&a[2]);
+            let mut s = s.borrow_mut();
+            if let Some(pos) = s.find(&needle) {
+                s.replace_range(pos..pos + needle.len(), &repl);
+            }
+            Ok(a[0].clone())
+        }
+        Value::Block(b) => {
+            let mut b = b.borrow_mut();
+            for i in 0..b.len() {
+                if values_equal(&b[i], &a[1]) {
+                    b[i] = a[2].clone();
+                    break;
+                }
+            }
+            Ok(a[0].clone())
+        }
+        _ => Err(Error::new("replace needs a series")),
+    }
+}
+fn n_uppercase(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::String(s) => Ok(Value::string(&s.borrow().to_uppercase())),
+        _ => Err(Error::new("uppercase needs a string")),
+    }
+}
+fn n_lowercase(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::String(s) => Ok(Value::string(&s.borrow().to_lowercase())),
+        _ => Err(Error::new("lowercase needs a string")),
+    }
+}
+fn n_load(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::String(s) => {
+            let vals = crate::reader::load(&s.borrow()).map_err(Error::new)?;
+            Ok(Value::block(vals))
+        }
+        _ => Err(Error::new("load needs a string")),
+    }
+}
+fn n_attempt(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    match &a[0] {
+        Value::Block(b) => {
+            let inner = b.borrow().clone();
+            match crate::eval::eval_series(ev, &inner) {
+                Ok(v) => Ok(v),
+                Err(_) => Ok(Value::None),
+            }
+        }
+        _ => Err(Error::new("attempt needs a block")),
+    }
+}
+fn n_disarm(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(a[0].clone())
+}
+fn n_error_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(Value::Logic(matches!(a[0], Value::Error(_))))
+}
+fn n_words_of(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Object(o) => {
+            let mut words: Vec<Value> = o
+                .borrow()
+                .keys()
+                .map(|k| Value::word(k))
+                .collect();
+            words.sort_by(|x, y| mold(x).cmp(&mold(y)));
+            Ok(Value::block(words))
+        }
+        _ => Err(Error::new("words-of needs an object")),
+    }
+}
+fn n_values_of(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Object(o) => Ok(Value::block(o.borrow().values().cloned().collect())),
+        _ => Err(Error::new("values-of needs an object")),
+    }
+}
+fn n_body_of(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    match &a[0] {
+        Value::Function(f) => Ok(Value::Block(f.body.clone())),
+        _ => Err(Error::new("body-of needs a function")),
+    }
+}
+fn n_bind(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    Ok(a[0].clone())
+}
+
+fn make_system_object(ev: &Eval) -> Value {
+    let mut obj: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    obj.insert(
+        "version".to_string(),
+        Value::string("2.7.8-rebol64-rust"),
+    );
+    obj.insert(
+        "build".to_string(),
+        Value::string(&format!("rebol64 rust {}", env!("CARGO_PKG_VERSION"))),
+    );
+    obj.insert("platform".to_string(), Value::word("linux"));
+    obj.insert("script".to_string(), Value::None);
+    let mut words: Vec<Value> = ev
+        .global
+        .keys()
+        .map(|k| Value::word(k))
+        .collect();
+    words.sort_by(|x, y| mold(x).cmp(&mold(y)));
+    obj.insert("words".to_string(), Value::block(words));
+    let mut options: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    options.insert("quiet".to_string(), Value::Logic(false));
+    options.insert("args".to_string(), Value::block(Vec::new()));
+    obj.insert(
+        "options".to_string(),
+        Value::Object(Rc::new(RefCell::new(options))),
+    );
+    Value::Object(Rc::new(RefCell::new(obj)))
+}
+
 pub fn register(ev: &mut Eval) {
     let a2 = || vec![ArgSpec::eval("a"), ArgSpec::eval("b")];
     let a1 = || vec![ArgSpec::eval("value")];
@@ -738,4 +889,25 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "use");
     special!(ev, "quit");
     special!(ev, "halt");
+
+    simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
+    simple!(ev, "join", None, a2(), n_join);
+    simple!(ev, "trim", None, a1(), n_trim);
+    simple!(ev, "replace", None, vec![ArgSpec::eval("series"), ArgSpec::eval("find"), ArgSpec::eval("replace")], n_replace);
+    simple!(ev, "uppercase", None, a1(), n_uppercase);
+    simple!(ev, "lowercase", None, a1(), n_lowercase);
+    simple!(ev, "load", None, a1(), n_load);
+    simple!(ev, "attempt", None, a1(), n_attempt);
+    simple!(ev, "disarm", None, a1(), n_disarm);
+    simple!(ev, "error?", None, a1(), n_error_q);
+    simple!(ev, "words-of", None, a1(), n_words_of);
+    simple!(ev, "values-of", None, a1(), n_values_of);
+    simple!(ev, "body-of", None, a1(), n_body_of);
+    simple!(ev, "bind", None, a1(), n_bind);
+
+    ev.global.insert("newline".to_string(), Value::string("\n"));
+    ev.global.insert("tab".to_string(), Value::Char('\t'));
+
+    let system = make_system_object(ev);
+    ev.global.insert("system".to_string(), system);
 }

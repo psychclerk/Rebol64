@@ -82,6 +82,12 @@ impl PartialEq for Func {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorV {
+    pub code: Rc<str>,
+    pub message: String,
+}
+
 pub struct Native {
     pub name: &'static str,
     pub prec: Option<u8>,
@@ -135,6 +141,7 @@ pub enum Value {
     Function(Rc<Func>),
     Native(Rc<Native>),
     Object(Rc<RefCell<HashMap<String, Value>>>),
+    Error(Rc<ErrorV>),
 }
 
 impl Value {
