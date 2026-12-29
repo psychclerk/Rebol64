@@ -1,5 +1,5 @@
 use crate::error::Res;
-#[cfg(not(feature = "gui"))]
+#[cfg(any(not(feature = "gui"), all(feature = "gui", not(windows))))]
 use crate::error::Error;
 use crate::eval::Eval;
 use crate::value::{ImageData, Value};
@@ -320,7 +320,14 @@ pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
     }
 }
 
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", windows))]
 pub fn run_app(ev: &mut Eval, pane: &Value, title: String) -> Res<Value> {
-    crate::tauri_ui::run_app(ev, pane, title)
+    crate::win_ui::run_app(ev, pane, title)
+}
+
+#[cfg(all(feature = "gui", not(windows)))]
+pub fn run_app(_ev: &mut Eval, _pane: &Value, _title: String) -> Res<Value> {
+    Err(Error::new(
+        "view: the gui feature uses winsafe and is only available on Windows".to_string(),
+    ))
 }
