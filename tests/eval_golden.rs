@@ -28,13 +28,13 @@ fn arithmetic_precedence() {
 
 #[test]
 fn comparison_and_logic() {
-    assert_eq!(out("print 1 < 2"), "true\n");
-    assert_eq!(out("print 1 = 1.0"), "true\n");
-    assert_eq!(out("print 1 == 1.0"), "false\n");
-    assert_eq!(out("print true and false"), "false\n");
-    assert_eq!(out("print false or true"), "true\n");
-    assert_eq!(out("print not false"), "true\n");
-    assert_eq!(out("print 0 and true"), "true\n");
+    assert_eq!(out("print (1 < 2)"), "true\n");
+    assert_eq!(out("print (1 = 1.0)"), "true\n");
+    assert_eq!(out("print (1 == 1.0)"), "false\n");
+    assert_eq!(out("print (true and false)"), "false\n");
+    assert_eq!(out("print (false or true)"), "true\n");
+    assert_eq!(out("print (not false)"), "true\n");
+    assert_eq!(out("print (0 and true)"), "true\n");
 }
 
 #[test]
@@ -159,4 +159,40 @@ fn load_and_system() {
 fn object_introspection() {
     assert_eq!(out("o: make object! [a: 1 b: 2] print length? words-of o"), "2\n");
     assert_eq!(out("f: func [x] [x] print length? body-of f"), "1\n");
+}
+
+#[test]
+fn mezzanine_words() {
+    assert_eq!(out("print sum [1 2 3 4]"), "10\n");
+    assert_eq!(out("print empty? []"), "true\n");
+    assert_eq!(out("print not-empty? [1]"), "true\n");
+    assert_eq!(out("print sign? -5"), "-1\n");
+    assert_eq!(out("print sign? 0"), "0\n");
+    assert_eq!(out("print sign? 9"), "1\n");
+    assert_eq!(out("dbl: func [x] [x * 2] print map :dbl [1 2 3]"), "2 4 6\n");
+    assert_eq!(out("big?: func [x] [x > 2] print filter :big? [1 2 3 4]"), "3 4\n");
+    assert_eq!(out("print contains? [a b] 'b"), "true\n");
+    assert_eq!(out("print max-of [3 9 4]"), "9\n");
+    assert_eq!(out("print min-of [3 9 4]"), "3\n");
+}
+
+#[test]
+fn switch_case_any_all() {
+    assert_eq!(
+        out("x: 2 print switch x [1 [\"one\"] 2 [\"two\"] default [\"other\"]]"),
+        "two\n"
+    );
+    assert_eq!(
+        out("print case [1 > 2 [\"a\"] 2 > 1 [\"b\"]]"),
+        "b\n"
+    );
+    assert_eq!(out("print any? [1 > 2 3 > 2]"), "true\n");
+    assert_eq!(out("print any? [1 > 2 2 > 3]"), "false\n");
+    assert_eq!(out("print all? [1 < 2 3 > 2]"), "true\n");
+    assert_eq!(out("print all? [1 < 2 3 < 2]"), "false\n");
+}
+
+#[test]
+fn collect_keep() {
+    assert_eq!(out("print collect [keep 1 keep 2 + 3]"), "1 5\n");
 }

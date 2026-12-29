@@ -889,6 +889,12 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "use");
     special!(ev, "quit");
     special!(ev, "halt");
+    special!(ev, "switch");
+    special!(ev, "case");
+    special!(ev, "any?");
+    special!(ev, "all?");
+    special!(ev, "collect");
+    special!(ev, "keep");
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);

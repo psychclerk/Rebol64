@@ -14,6 +14,7 @@ pub struct Eval {
     pub return_value: Option<Value>,
     pub halt_code: Option<i32>,
     pub last_cond: Option<bool>,
+    pub collect: Vec<Vec<Value>>,
 }
 
 impl Eval {
@@ -26,8 +27,13 @@ impl Eval {
             return_value: None,
             halt_code: None,
             last_cond: None,
+            collect: Vec::new(),
         };
         natives::register(&mut ev);
+        let mezz = include_str!("mezz.reb");
+        if let Err(e) = run(mezz, &mut ev) {
+            panic!("mezzanine boot failed: {}", e.message);
+        }
         ev
     }
 
@@ -137,7 +143,7 @@ fn parse_arg(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
         };
         let prec = nat.prec.unwrap();
         let consume = match first_prec {
-            None => true,
+            None => prec > 4,
             Some(p0) => {
                 if nat.right_assoc {
                     prec >= p0
@@ -675,6 +681,9 @@ fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) 
         "foreach" => {
             let mut vars: Vec<Rc<str>> = Vec::new();
             while let Some(Value::Word(w)) = vals.get(*pos) {
+                if !vars.is_empty() && !matches!(vals.get(*pos + 1), Some(Value::Word(_))) {
+                    break;
+                }
                 vars.push(w.clone());
                 *pos += 1;
             }
@@ -847,6 +856,80 @@ fn dispatch_special(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut usize) 
         "quit" | "halt" => {
             ev.halt_code = Some(0);
             Ok(Value::None)
+        }
+        "switch" => {
+            let v = parse_expr(ev, vals, pos, 0)?;
+            let cases = raw_block_arg(vals, pos, "switch")?;
+            let cases = cases.borrow().clone();
+            let mut i = 0;
+            while i < cases.len() {
+                let mut p = i;
+                let c = parse_expr(ev, &cases, &mut p, 0)?;
+                i = p;
+                if i >= cases.len() {
+                    break;
+                }
+                let is_default = matches!(&cases[i - 1], Value::Word(w) if w.as_ref() == "default")
+                    && matches!(&c, Value::Word(w) if w.as_ref() == "default");
+                if crate::natives::values_equal(&c, &v) || is_default {
+                    return eval_raw(ev, &cases[i]);
+                }
+                i += 1;
+            }
+            Ok(Value::None)
+        }
+        "case" => {
+            let cases = raw_block_arg(vals, pos, "case")?;
+            let cases = cases.borrow().clone();
+            let mut i = 0;
+            while i < cases.len() {
+                let mut p = i;
+                let c = parse_expr(ev, &cases, &mut p, 0)?;
+                i = p;
+                if i >= cases.len() {
+                    break;
+                }
+                if truthy(&c) {
+                    return eval_raw(ev, &cases[i]);
+                }
+                i += 1;
+            }
+            Ok(Value::None)
+        }
+        "any?" | "all?" => {
+            let b = raw_block_arg(vals, pos, name)?;
+            let inner = b.borrow().clone();
+            let want_any = name == "any?";
+            let mut i = 0;
+            while i < inner.len() {
+                let mut p = i;
+                let r = parse_expr(ev, &inner, &mut p, 0)?;
+                i = p;
+                if truthy(&r) {
+                    if want_any {
+                        return Ok(r);
+                    }
+                } else if !want_any {
+                    return Ok(Value::Logic(false));
+                }
+            }
+            Ok(Value::Logic(want_any == false))
+        }
+        "collect" => {
+            let b = raw_block_arg(vals, pos, "collect")?;
+            ev.collect.push(Vec::new());
+            let inner = b.borrow().clone();
+            let r = eval_series(ev, &inner);
+            let collected = ev.collect.pop().unwrap_or_default();
+            r?;
+            Ok(Value::block(collected))
+        }
+        "keep" => {
+            let v = parse_arg(ev, vals, pos)?;
+            if let Some(top) = ev.collect.last_mut() {
+                top.push(v.clone());
+            }
+            Ok(v)
         }
         other => Err(Error::new(format!("unimplemented special form {other}"))),
     }
