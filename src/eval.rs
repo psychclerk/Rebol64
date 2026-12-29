@@ -16,6 +16,7 @@ pub struct Eval {
     pub halt_code: Option<i32>,
     pub last_cond: Option<bool>,
     pub collect: Vec<Vec<Value>>,
+    pub event_funcs: Vec<Value>,
 }
 
 impl Eval {
@@ -29,6 +30,7 @@ impl Eval {
             halt_code: None,
             last_cond: None,
             collect: Vec::new(),
+            event_funcs: Vec::new(),
         };
         natives::register(&mut ev);
         crate::dict::register_extended(&mut ev);
@@ -91,6 +93,69 @@ pub fn truthy(v: &Value) -> bool {
         Value::None => false,
         _ => true,
     }
+}
+
+fn usage_line(name: &str, spec: &[crate::value::ArgSpec]) -> String {
+    let mut s = name.to_string();
+    for a in spec {
+        s.push(' ');
+        if let Some(r) = &a.refinement {
+            s.push('/');
+            s.push_str(r);
+        } else {
+            match a.mode {
+                crate::value::ArgMode::Lit => s.push('\''),
+                crate::value::ArgMode::Get => s.push(':'),
+                crate::value::ArgMode::Eval => {}
+            }
+            s.push_str(&a.name);
+        }
+    }
+    s
+}
+
+fn print_help(ev: &mut Eval, name: &str) {
+    if name.is_empty() {
+        ev.out.push_str(
+            "Help topics: ? <word> | what | about | usage | license | source <word> | what-dir | list-dir\n",
+        );
+        return;
+    }
+    let key = norm(name);
+    match ev.global.get(&key) {
+        Some(Value::Native(n)) if n.name == "stub" => {
+            ev.out.push_str(&format!(
+                "{name}: registered but not available in console build\n"
+            ));
+        }
+        Some(Value::Native(n)) => {
+            ev.out
+                .push_str(&format!("USAGE:\n    {}\n", usage_line(&n.name, &n.spec)));
+        }
+        Some(Value::Function(f)) => {
+            ev.out.push_str(&format!(
+                "USAGE:\n    {}\nBODY:\n    {}\n",
+                usage_line(name, &f.spec),
+                mold(&Value::Block(f.body.clone()))
+            ));
+        }
+        Some(other) => {
+            ev.out.push_str(&format!("{name}: {}\n", mold(other)));
+        }
+        None => {
+            ev.out.push_str(&format!("{name}: unset\n"));
+        }
+    }
+}
+
+fn current_dir_value() -> Res<Value> {
+    let p = std::env::current_dir()
+        .map_err(|e| Error::new(format!("cannot get current dir: {e}")))?;
+    let mut s = p.to_string_lossy().replace('\\', "/");
+    if !s.ends_with('/') {
+        s.push('/');
+    }
+    Ok(Value::File(Rc::from(s)))
 }
 
 pub fn eval_series(ev: &mut Eval, vals: &[Value]) -> Res<Value> {
@@ -1018,6 +1083,235 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             ev.halt_code = Some(0);
             Ok(Value::None)
         }
+        "exit" => {
+            let code = match vals.get(*pos) {
+                Some(Value::Integer(i)) => {
+                    let c = *i as i32;
+                    *pos += 1;
+                    c
+                }
+                _ => 0,
+            };
+            ev.halt_code = Some(code);
+            Ok(Value::None)
+        }
+        "?" | "help" => {
+            let name = match vals.get(*pos) {
+                Some(Value::Word(w)) => {
+                    let w = w.to_string();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::LitWord(w)) => {
+                    let w = w.to_string();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::GetWord(w)) => {
+                    let w = w.to_string();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::String(s)) => {
+                    let s = s.borrow().clone();
+                    *pos += 1;
+                    s
+                }
+                _ => String::new(),
+            };
+            print_help(ev, &name);
+            Ok(Value::None)
+        }
+        "source" => {
+            let name = match vals.get(*pos) {
+                Some(Value::Word(w)) => {
+                    let w = w.to_string();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::LitWord(w)) => {
+                    let w = w.to_string();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::String(s)) => {
+                    let s = s.borrow().clone();
+                    *pos += 1;
+                    s
+                }
+                _ => return Err(Error::new("source needs a word")),
+            };
+            let key = norm(&name);
+            match ev.global.get(&key) {
+                Some(Value::Function(f)) => {
+                    ev.out.push_str(&mold(&Value::Block(f.body.clone())));
+                    ev.out.push('\n');
+                }
+                Some(Value::Native(n)) => {
+                    ev.out.push_str(&format!("{} is a native!\n", n.name));
+                }
+                Some(other) => {
+                    ev.out.push_str(&format!("{}\n", mold(other)));
+                }
+                None => return Err(Error::new(format!("{name} is unset"))),
+            }
+            Ok(Value::None)
+        }
+        "what" => {
+            let mut words: Vec<&String> = ev
+                .global
+                .iter()
+                .filter(|(_, v)| matches!(v, Value::Native(n) if !n.special))
+                .map(|(k, _)| k)
+                .collect();
+            words.sort();
+            ev.out.push_str(&format!("{} native words:\n", words.len()));
+            let mut line = String::new();
+            for w in words {
+                line.push_str(w);
+                line.push(' ');
+                if line.len() >= 72 {
+                    ev.out.push_str(&line);
+                    ev.out.push('\n');
+                    line.clear();
+                }
+            }
+            if !line.is_empty() {
+                ev.out.push_str(&line);
+                ev.out.push('\n');
+            }
+            Ok(Value::None)
+        }
+        "about" => {
+            ev.out
+                .push_str("Rebol64 — REBOL v2 compatible interpreter (Rust) 0.1.0\n");
+            if let Some(Value::Object(sys)) = ev.global.get("system") {
+                if let Some(p) = sys.borrow().get("platform") {
+                    ev.out.push_str(&format!("Platform: {}\n", mold(p)));
+                }
+            }
+            ev.out.push_str("License: Apache-2.0 (see: license)\n");
+            Ok(Value::None)
+        }
+        "usage" => {
+            ev.out.push_str(
+                "Usage: rebol [options] [script.r [args...]]\n  -q, --quiet    suppress banner\n  -c, --do CODE  evaluate code string\n  (no script)    interactive REPL\n",
+            );
+            Ok(Value::None)
+        }
+        "license" => {
+            ev.out.push_str(
+                "Rebol64 — REBOL v2 compatible interpreter (Rust)\nLicensed under the Apache License, Version 2.0.\nSee https://www.apache.org/licenses/LICENSE-2.0\n",
+            );
+            Ok(Value::None)
+        }
+        "what-dir" => current_dir_value(),
+        "change-dir" | "cd" => {
+            let v = parse_expr(ev, vals, pos, 0)?;
+            let p = match &v {
+                Value::File(f) => f.to_string(),
+                Value::String(s) => s.borrow().clone(),
+                _ => return Err(Error::new("change-dir needs a file! or string!")),
+            };
+            std::env::set_current_dir(&p)
+                .map_err(|e| Error::new(format!("cannot change dir to {p}: {e}")))?;
+            current_dir_value()
+        }
+        "list-dir" | "dir" => {
+            let path = match vals.get(*pos) {
+                Some(Value::File(f)) => {
+                    let f = f.to_string();
+                    *pos += 1;
+                    f
+                }
+                Some(Value::String(s)) => {
+                    let s = s.borrow().clone();
+                    *pos += 1;
+                    s
+                }
+                _ => ".".to_string(),
+            };
+            let rd = std::fs::read_dir(&path)
+                .map_err(|e| Error::new(format!("cannot list {path}: {e}")))?;
+            let mut items: Vec<Value> = Vec::new();
+            for e in rd.flatten() {
+                let mut nm = e.file_name().to_string_lossy().to_string();
+                let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                if is_dir {
+                    nm.push('/');
+                }
+                items.push(Value::File(Rc::from(nm)));
+            }
+            items.sort_by(|a, b| mold(a).cmp(&mold(b)));
+            if name == "dir" {
+                for it in &items {
+                    ev.out.push_str(&format!("{}\n", mold(it)));
+                }
+            }
+            Ok(Value::block(items))
+        }
+        "remove-each" => {
+            let var = match vals.get(*pos) {
+                Some(Value::Word(w)) => {
+                    let w = w.clone();
+                    *pos += 1;
+                    w
+                }
+                _ => return Err(Error::new("remove-each needs a word")),
+            };
+            let series = parse_expr(ev, vals, pos, 0)?;
+            let body = raw_block_arg(vals, pos, "remove-each")?;
+            match &series {
+                Value::Block(b) => {
+                    let items = b.borrow().clone();
+                    let mut kept: Vec<Value> = Vec::with_capacity(items.len());
+                    for it in items {
+                        ev.set_word(&var, it.clone());
+                        let inner = body.borrow().clone();
+                        let r = eval_series(ev, &inner)?;
+                        if !truthy(&r) {
+                            kept.push(it);
+                        }
+                        if ev.break_requested {
+                            ev.break_requested = false;
+                            break;
+                        }
+                    }
+                    *b.borrow_mut() = kept;
+                }
+                Value::String(s) => {
+                    let chars: Vec<char> = s.borrow().chars().collect();
+                    let mut kept: Vec<char> = Vec::with_capacity(chars.len());
+                    for c in chars {
+                        ev.set_word(&var, Value::Char(c));
+                        let inner = body.borrow().clone();
+                        let r = eval_series(ev, &inner)?;
+                        if !truthy(&r) {
+                            kept.push(c);
+                        }
+                        if ev.break_requested {
+                            ev.break_requested = false;
+                            break;
+                        }
+                    }
+                    *s.borrow_mut() = kept.into_iter().collect();
+                }
+                _ => return Err(Error::new("remove-each needs a block! or string!")),
+            }
+            Ok(series)
+        }
+        "insert-event-func" => {
+            let v = parse_expr(ev, vals, pos, 0)?;
+            ev.event_funcs.push(v.clone());
+            Ok(v)
+        }
+        "remove-event-func" => {
+            let v = parse_expr(ev, vals, pos, 0)?;
+            ev.event_funcs
+                .retain(|f| !crate::natives::values_equal(f, &v));
+            Ok(Value::None)
+        }
+        "do-events" => Ok(Value::None),
         "switch" => {
             let v = parse_expr(ev, vals, pos, 0)?;
             let cases = raw_block_arg(vals, pos, "switch")?;

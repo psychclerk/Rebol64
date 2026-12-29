@@ -318,4 +318,18 @@ check "get-env" true (string? get-env "PATH")
 check "datatype word" 'block! block!
 check "word count" true (length? system/words >= 330)
 
+; --- console helper words (real, not stubs) ---
+check "help ?" none (do [? print])
+check "help str" none (do [help "sum"])
+check "source" none (do [source sum])
+check "what" none (do [what])
+check "about" none (do [about])
+check "usage" none (do [usage])
+check "license" none (do [license])
+check "what-dir" true (suffix? what-dir "/")
+check "change-dir" what-dir (change-dir %.)
+check "list-dir" true (block? list-dir)
+check "remove-each" [1 3 5] (b: [1 2 3 4 5 6] remove-each x b [even? x] b)
+check "event-funcs" none (do [insert-event-func func [f e] [e] do-events])
+
 print rejoin ["== " fails " failures"]
