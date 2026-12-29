@@ -291,6 +291,29 @@ check "load string" [1 + 2] (load "1 + 2")
 ; --- meta: every implemented word is bound and exercised above ---
 unbound: collect [foreach w system/words [if not value? w [keep w]]]
 check "all system/words bound" [] unbound
-check "word count" true (length? system/words >= 150)
+; spot-check the extended dictionary
+check "add" 3 (add 1 2)
+check "union" [1 2 3] (union [1 2] [2 3])
+check "difference" [1] (difference [1 2] [2])
+check "extract" [1 3] (extract [1 2 3 4] 2)
+check "to-pair" 3x4 (to-pair "3x4")
+check "as-pair" 2x3 (as-pair 2 3)
+check "floor" 2 (floor 2.7)
+check "ceiling" 3 (ceiling 2.1)
+check "sin0" 0.0 (sin 0.0)
+check "log10" 2.0 (log10 100.0)
+check "forskip" 3 (r: 0 forskip [1 2 3 4 5 6] 2 [r: r + 1] r)
+check "forall" 3 (r: 0 forall [1 2 3] [r: r + 1] r)
+check "all" true (all [1 < 2 3 > 2])
+check "suffix?" true (suffix? %file.txt ".txt")
+check "fourth" 4 (fourth [1 2 3 4])
+check "fifth" 5 (fifth [1 2 3 4 5])
+check "back" [3 2 1] (back [1 2 3])
+check "to-word" 'abc (to-word "abc")
+check "bitset?" true (bitset? charset "ab")
+check "clean-path" %a/b.txt (clean-path %a/../a/b.txt)
+check "get-env" true (string? get-env "PATH")
+check "datatype word" 'block! block!
+check "word count" true (length? system/words >= 330)
 
 print rejoin ["== " fails " failures"]
