@@ -984,6 +984,19 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             let v = parse_arg(ev, vals, pos)?;
             crate::parse::build_charset(ev, &v)
         }
+        "layout" => {
+            let spec = raw_block_arg(vals, pos, "layout")?;
+            let inner = spec.borrow().clone();
+            crate::view::layout(ev, &inner)
+        }
+        "view" => {
+            let pane = parse_arg(ev, vals, pos)?;
+            crate::view::view(ev, &pane)
+        }
+        "unview" => {
+            parse_arg(ev, vals, pos)?;
+            Ok(Value::Logic(true))
+        }
         "comment" => {
             let _ = raw_block_arg(vals, pos, "comment")?;
             Ok(Value::None)

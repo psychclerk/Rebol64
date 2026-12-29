@@ -1093,6 +1093,9 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "REBOL");
     special!(ev, "comment");
     special!(ev, "??");
+    special!(ev, "layout");
+    special!(ev, "view");
+    special!(ev, "unview");
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);
