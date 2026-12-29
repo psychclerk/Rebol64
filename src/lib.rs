@@ -6,5 +6,7 @@ pub mod format;
 pub mod natives;
 pub mod parse;
 pub mod reader;
+#[cfg(feature = "gui")]
+pub mod tauri_ui;
 pub mod value;
 pub mod view;

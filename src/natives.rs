@@ -1497,10 +1497,10 @@ pub fn not_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 pub fn xor_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     n_xor(ev, a)
 }
-pub fn and_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+pub fn and_pub(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     Ok(Value::Logic(crate::eval::truthy(&a[0]) && crate::eval::truthy(&a[1])))
 }
-pub fn or_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+pub fn or_pub(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     Ok(Value::Logic(crate::eval::truthy(&a[0]) || crate::eval::truthy(&a[1])))
 }
 pub fn length_pub(a: &Value) -> Res<Value> {
@@ -1530,7 +1530,7 @@ pub fn abs_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 pub fn copy_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     n_copy(ev, a)
 }
-pub fn difference_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+pub fn difference_pub(_ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let b = match &a[0] {
         Value::Block(b) => b.borrow().clone(),
         _ => return Err(Error::new("difference needs blocks")),

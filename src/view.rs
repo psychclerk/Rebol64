@@ -1,4 +1,6 @@
-use crate::error::{Error, Res};
+use crate::error::Res;
+#[cfg(not(feature = "gui"))]
+use crate::error::Error;
 use crate::eval::Eval;
 use crate::value::{ImageData, Value};
 use std::cell::RefCell;
@@ -293,15 +295,21 @@ pub fn show_hide(_ev: &mut Eval, face: &Value, visible: bool) -> Res<Value> {
 pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
     #[cfg(feature = "gui")]
     {
-        if cfg!(unix)
-            && std::env::var_os("DISPLAY").is_none()
-            && std::env::var_os("WAYLAND_DISPLAY").is_none()
-        {
-            return Err(Error::new(
-                "view: no display available. Run on a desktop session (X11/Wayland), e.g. set DISPLAY, or use xvfb-run. Headless console build: rebol without --features gui.".to_string(),
-            ));
-        }
-        return run_window(ev, pane);
+        let title = ev
+            .global
+            .get("system")
+            .and_then(|s| match s {
+                Value::Object(o) => o.borrow().get("script").cloned(),
+                _ => None,
+            })
+            .and_then(|sc| match &sc {
+                Value::Object(o) => o.borrow().get("title").cloned(),
+                _ => None,
+            })
+            .map(|t| crate::format::form(&t))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Rebol64".to_string());
+        return run_app(ev, pane, title);
     }
     #[cfg(not(feature = "gui"))]
     {
@@ -313,298 +321,6 @@ pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
 }
 
 #[cfg(feature = "gui")]
-fn color32(v: &Value) -> Option<egui::Color32> {
-    match v {
-        Value::Tuple(t) => Some(egui::Color32::from_rgb(
-            t[0].clamp(0, 255) as u8,
-            t.get(1).copied().unwrap_or(0).clamp(0, 255) as u8,
-            t.get(2).copied().unwrap_or(0).clamp(0, 255) as u8,
-        )),
-        Value::String(s) => {
-            let n = s.borrow().to_lowercase();
-            let rgb: Option<(u8, u8, u8)> = match n.as_str() {
-                "black" => Some((0, 0, 0)),
-                "white" => Some((255, 255, 255)),
-                "red" => Some((255, 0, 0)),
-                "green" => Some((0, 128, 0)),
-                "lime" => Some((0, 255, 0)),
-                "blue" => Some((0, 0, 255)),
-                "yellow" => Some((255, 255, 0)),
-                "cyan" | "aqua" => Some((0, 255, 255)),
-                "magenta" | "fuchsia" => Some((255, 0, 255)),
-                "gray" | "grey" => Some((128, 128, 128)),
-                "silver" => Some((192, 192, 192)),
-                "maroon" => Some((128, 0, 0)),
-                "olive" => Some((128, 128, 0)),
-                "purple" => Some((128, 0, 128)),
-                "teal" => Some((0, 128, 128)),
-                "navy" => Some((0, 0, 128)),
-                "orange" => Some((255, 165, 0)),
-                "brown" => Some((165, 42, 42)),
-                "pink" => Some((255, 192, 203)),
-                "gold" => Some((255, 215, 0)),
-                "ivory" => Some((255, 255, 240)),
-                "violet" => Some((238, 130, 238)),
-                _ => None,
-            };
-            rgb.map(|(r, g, b)| egui::Color32::from_rgb(r, g, b))
-        }
-        _ => None,
-    }
-}
-
-#[cfg(feature = "gui")]
-fn run_window(ev: &mut Eval, pane: &Value) -> Res<Value> {
-    let faces = match pane {
-        Value::Block(b) => b.borrow().clone(),
-        _ => vec![pane.clone()],
-    };
-    let mut extent = (640i64, 480i64);
-    for f in &faces {
-        if let Value::Object(o) = f {
-            let o = o.borrow();
-            let (mut w, mut h) = (0i64, 0i64);
-            if let Some(Value::Pair(x, y)) = o.get("offset") {
-                w += x;
-                h += y;
-            }
-            if let Some(Value::Pair(x, y)) = o.get("size") {
-                w += x;
-                h += y;
-            }
-            extent.0 = extent.0.max(w + 20);
-            extent.1 = extent.1.max(h + 20);
-        }
-    }
-    let win_size = egui::vec2(extent.0 as f32, extent.1 as f32);
-    let title = ev
-        .global
-        .get("system")
-        .and_then(|s| match s {
-            Value::Object(o) => o.borrow().get("script").cloned(),
-            _ => None,
-        })
-        .and_then(|sc| match &sc {
-            Value::Object(o) => o.borrow().get("title").cloned(),
-            _ => None,
-        })
-        .map(|t| crate::format::form(&t))
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "Rebol64".to_string());
-    let app = ViewApp {
-        ev: std::rc::Rc::new(std::cell::RefCell::new(Eval::new())),
-        faces,
-        event_funcs: ev.event_funcs.clone(),
-        status: String::new(),
-    };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(win_size),
-        ..Default::default()
-    };
-    match eframe::run_native("Rebol64", options, Box::new(|_cc| Ok(Box::new(app)))) {
-        Ok(_) => Ok(Value::Logic(true)),
-        Err(e) => Err(Error::new(format!("view failed: {e}"))),
-    }
-}
-
-#[cfg(feature = "gui")]
-struct ViewApp {
-    ev: Rc<RefCell<Eval>>,
-    faces: Vec<Value>,
-    event_funcs: Vec<Value>,
-    status: String,
-}
-
-#[cfg(feature = "gui")]
-impl ViewApp {
-    fn dispatch_key(&mut self, key: char) {
-        let mut ev = self.ev.borrow_mut();
-        let mut eobj: HashMap<String, Value> = HashMap::new();
-        eobj.insert("type".to_string(), Value::word("key"));
-        eobj.insert("key".to_string(), Value::Char(key));
-        let event = Value::Object(Rc::new(RefCell::new(eobj)));
-        let funcs = self.event_funcs.clone();
-        for f in funcs {
-            if let Value::Function(fc) = &f {
-                let args = vec![f.clone(), event.clone()];
-                let _ = crate::eval::apply_pub(&mut ev, fc, args);
-            }
-        }
-        let out = std::mem::take(&mut ev.out);
-        if !out.is_empty() {
-            print!("{out}");
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-        }
-    }
-
-    fn run_action(&mut self, face: &Value, action: &Value, value: Option<Value>) {
-        if let Value::Block(a) = action {
-            let inner = a.borrow().clone();
-            let mut ev = self.ev.borrow_mut();
-            if let Some(v) = value {
-                ev.set_word("value", v);
-            }
-            let _ = crate::eval::eval_series(&mut ev, &inner);
-            let out = std::mem::take(&mut ev.out);
-            if !out.is_empty() {
-                self.status = out.trim_end().to_string();
-                print!("{out}");
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-            }
-        }
-        let _ = face;
-    }
-}
-
-#[cfg(feature = "gui")]
-impl eframe::App for ViewApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        for key in [
-            egui::Key::A,
-            egui::Key::B,
-            egui::Key::C,
-            egui::Key::Enter,
-            egui::Key::Space,
-        ] {
-            if ui.input(|i| i.key_pressed(key)) {
-                let c = match key {
-                    egui::Key::Enter => '\n',
-                    egui::Key::Space => ' ',
-                    other => other.name().chars().next().unwrap_or('?').to_ascii_lowercase(),
-                };
-                self.dispatch_key(c);
-            }
-        }
-        let faces = self.faces.clone();
-        for face in &faces {
-            let Value::Object(o) = face else { continue };
-            let (style, text, color, size, offset, action, data, image) = {
-                let o = o.borrow();
-                (
-                    o.get("style").map(|v| crate::format::form(v)).unwrap_or_default(),
-                    o.get("text").map(|v| crate::format::form(v)).unwrap_or_default(),
-                    o.get("color").and_then(color32),
-                    o.get("size").cloned(),
-                    o.get("offset").cloned(),
-                    o.get("action").cloned(),
-                    o.get("data").cloned(),
-                    o.get("image").cloned(),
-                )
-            };
-            let (ox, oy) = match &offset {
-                Some(Value::Pair(x, y)) => (*x as f32, *y as f32),
-                _ => (0.0, 0.0),
-            };
-            let default_size = match style.as_str() {
-                "button" => (90.0, 26.0),
-                "field" => (200.0, 26.0),
-                "area" => (300.0, 120.0),
-                "text-list" | "drop-list" => (150.0, 200.0),
-                "image" => (24.0, 24.0),
-                _ => ((text.len().max(4) as f32 * 8.0).min(500.0), 22.0),
-            };
-            let (sw, sh) = match &size {
-                Some(Value::Pair(w, h)) => (*w as f32, *h as f32),
-                _ => default_size,
-            };
-            let fallback = egui::Color32::from_gray(225);
-            let rich = |t: &str| {
-                let mut r = egui::RichText::new(t);
-                r = r.color(color.unwrap_or(fallback));
-                r
-            };
-            let origin = ui.next_widget_position() + egui::vec2(ox, oy);
-            let rect = egui::Rect::from_min_size(origin, egui::vec2(sw, sh));
-            match style.as_str() {
-                "h1" => {
-                    ui.put(rect, egui::Label::new(rich(&text).heading()).selectable(false));
-                }
-                "h2" => {
-                    ui.put(rect, egui::Label::new(rich(&text).size(22.0).strong()).selectable(false));
-                }
-                "h3" | "h4" => {
-                    ui.put(rect, egui::Label::new(rich(&text).size(17.0).strong()).selectable(false));
-                }
-                "bold" => {
-                    ui.put(rect, egui::Label::new(rich(&text).strong()).selectable(false));
-                }
-                "underline" => {
-                    ui.put(rect, egui::Label::new(rich(&text).underline()).selectable(false));
-                }
-                "button" => {
-                    let label = if text.is_empty() { "button".to_string() } else { text.clone() };
-                    let resp = ui.put(rect, egui::Button::new(rich(&label)));
-                    if resp.clicked() {
-                        if let Some(a) = action {
-                            self.run_action(face, &a, None);
-                        }
-                    }
-                }
-                "field" => {
-                    let mut t = text.clone();
-                    ui.put(rect, egui::TextEdit::singleline(&mut t).desired_width(sw));
-                }
-                "area" => {
-                    let mut t = text.clone();
-                    ui.put(rect, egui::TextEdit::multiline(&mut t).desired_width(sw).desired_rows(((sh / 20.0) as usize).max(2)));
-                }
-                "text-list" | "drop-list" => {
-                    if let Some(Value::Block(d)) = &data {
-                        let items = d.borrow().clone();
-                        let row_h = 20.0f32;
-                        for (idx, item) in items.iter().enumerate() {
-                            let r = egui::Rect::from_min_size(
-                                origin + egui::vec2(0.0, idx as f32 * row_h),
-                                egui::vec2(sw, row_h),
-                            );
-                            let resp = ui.put(r, egui::Label::new(rich(&crate::format::form(item))).selectable(true));
-                            if resp.clicked() {
-                                if let Some(a) = &action {
-                                    let a = a.clone();
-                                    self.run_action(face, &a, Some(item.clone()));
-                                }
-                            }
-                        }
-                    }
-                }
-                "image" => {
-                    if let Some(Value::Image(img)) = &image {
-                        let img = img.borrow();
-                        let ci = egui::ColorImage::from_rgba_unmultiplied(
-                            [img.width as usize, img.height as usize],
-                            &img.rgba,
-                        );
-                        let tex = ui.ctx().load_texture(
-                            format!("img-{}-{}", img.width, img.height),
-                            ci,
-                            Default::default(),
-                        );
-                        ui.put(
-                            rect,
-                            egui::Image::new(egui::load::SizedTexture::new(
-                                tex.id(),
-                                egui::vec2(img.width as f32, img.height as f32),
-                            )),
-                        );
-                    }
-                }
-                _ => {
-                    if !text.is_empty() {
-                        ui.put(rect, egui::Label::new(rich(&text)).selectable(false));
-                    }
-                }
-            }
-        }
-        ui.allocate_space(egui::vec2(0.0, 600.0));
-        if !self.status.is_empty() {
-            let status = self.status.clone();
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.label(egui::RichText::new(format!("> {status}")).color(egui::Color32::from_rgb(255, 220, 120)));
-            });
-        }
-    }
+pub fn run_app(ev: &mut Eval, pane: &Value, title: String) -> Res<Value> {
+    crate::tauri_ui::run_app(ev, pane, title)
 }

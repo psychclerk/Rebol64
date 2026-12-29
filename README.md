@@ -15,18 +15,23 @@ rebol -c "print 1+2"  # evaluate a one-liner (like rebol --do)
 rebol -q              # quiet (no banner)
 ```
 
-### GUI (REBOL/View `view`/`layout`)
+### GUI (REBOL/View `view`/`layout`) — Tauri WebView backend
 
-Build with the `gui` feature and run on a desktop with a display:
+The egui backend was replaced by [Tauri](https://tauri.app): `view` serializes the
+VID face tree to JSON, an embedded WebView (`assets/index.html`) renders it as
+absolutely-positioned HTML/CSS (colors, sizes, images, lists), and clicks/keys
+are sent back as Tauri events that dispatch into the evaluator (action blocks
+run with `value` bound; keys go to `insert-event-func` handlers).
 
 ```
-cargo build --release --features gui     # Windows/macOS: window opens directly
-./target/release/rebol examples/help.r  # the classic VID help demo
-# Linux headless: xvfb-run -a ./target/release/rebol examples/help.r
+cargo build --release --features gui
+./target/release/rebol examples/help.r
 ```
 
-Without `--features gui` (or without a display on Linux), `view` reports a
-clean error and all console words still work.
+System requirements for the `gui` feature: Windows (WebView2, built in),
+macOS (WKWebView, built in), Linux (`apt install libwebkit2gtk-4.1-dev
+pkg-config` etc.). Headless console build (default) needs nothing extra; `view`
+there reports a clean error.
 
 ## Architecture
 
