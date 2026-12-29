@@ -312,3 +312,27 @@ fn clean_path_always_forward_slashes() {
     assert_eq!(out("print mold clean-path %/x/../y"), "%/y\n");
     assert_eq!(out("print mold clean-path %../z"), "%../z\n");
 }
+
+#[test]
+fn console_helper_words() {
+    assert_eq!(out("? print"), "USAGE:\n    print value\n");
+    assert_eq!(
+        out("? sum"),
+        "USAGE:\n    sum blk\nBODY:\n    [s: 0 foreach x blk [s: s + x] s]\n"
+    );
+    assert!(out("what").contains("native words:"));
+    assert!(out("about").contains("Rebol64"));
+    assert!(out("usage").contains("Usage: rebol"));
+    assert!(out("license").contains("Apache"));
+    assert!(out("? browse").contains("not available in console build"));
+    assert_eq!(out("source sum"), "[s: 0 foreach x blk [s: s + x] s]\n");
+    assert!(out("print mold what-dir").ends_with("/\n"));
+    assert_eq!(out("print block? list-dir"), "true\n");
+    assert_eq!(out("print file? (change-dir %.)"), "true\n");
+    assert_eq!(out("b: [1 2 3 4 5 6] remove-each x b [even? x] print b"), "1 3 5\n");
+    assert_eq!(out("s: \"a1b2\" remove-each c s [find \"0123456789\" c] print s"), "ab\n");
+    assert_eq!(out("print block? (do [? print])"), "USAGE:\n    print value\nfalse\n");
+    let mut ev = Eval::new();
+    let _ = run("exit 3", &mut ev);
+    assert_eq!(ev.halt_code, Some(3));
+}

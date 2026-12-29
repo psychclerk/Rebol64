@@ -502,11 +502,11 @@ pub fn register_extended(ev: &mut Eval) {
     for name in [
         "browse", "call", "wait", "request-file", "request-download", "request-pass",
         "request-list", "load-image", "to-image", "draw", "face", "area", "field", "button",
-        "show", "hide", "feel", "engage", "stylize", "image?", "close", "cd", "do-events",
+        "show", "hide", "feel", "engage", "stylize", "image?", "close",
         "do-safe", "crypt", "checksum", "compress", "decompress", "access?", "cause-error",
         "catch-quiet", "case-insensitive?", "append-only", "parse-rules", "quasi", "reflect",
-        "port!", "handle!", "library!", "about", "license", "usage", "what", "help",
-        "display", "exit", "continue", "alter", "clear-fields", "event?", "dot?", "load-thru",
+        "port!", "handle!", "library!",
+        "display", "continue", "alter", "clear-fields", "event?", "dot?", "load-thru",
         "maximum?", "minimum?", "math", "debase",
     ] {
         let n = crate::value::Native {
