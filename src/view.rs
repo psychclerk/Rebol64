@@ -236,9 +236,10 @@ pub fn show_hide(_ev: &mut Eval, face: &Value, visible: bool) -> Res<Value> {
 pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
     #[cfg(feature = "gui")]
     {
+        #[cfg(unix)]
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
             return Err(Error::new(
-                "view: no display available (headless environment)".to_string(),
+                "view: no display available. Run on a desktop session (X11/Wayland), e.g. set DISPLAY, or use xvfb-run. Headless console build: rebol without --features gui.".to_string(),
             ));
         }
         return run_window(ev, pane);
