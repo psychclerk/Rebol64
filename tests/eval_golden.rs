@@ -304,3 +304,11 @@ fn vid_layout_and_headless_view() {
         Ok(_) => panic!("view should fail headless"),
     }
 }
+
+#[test]
+fn clean_path_always_forward_slashes() {
+    assert_eq!(out("print mold clean-path %a/../a/b.txt"), "%a/b.txt\n");
+    assert_eq!(out("print mold clean-path to-file \"a\\..\\a\\b.txt\""), "%a/b.txt\n");
+    assert_eq!(out("print mold clean-path %/x/../y"), "%/y\n");
+    assert_eq!(out("print mold clean-path %../z"), "%../z\n");
+}

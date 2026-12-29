@@ -312,6 +312,8 @@ check "back" [3 2 1] (back [1 2 3])
 check "to-word" 'abc (to-word "abc")
 check "bitset?" true (bitset? charset "ab")
 check "clean-path" %a/b.txt (clean-path %a/../a/b.txt)
+check "clean-path win-sep" %a/b.txt (clean-path to-file "a\..\a\b.txt")
+check "clean-path root" %/y (clean-path %/x/../y)
 check "get-env" true (string? get-env "PATH")
 check "datatype word" 'block! block!
 check "word count" true (length? system/words >= 330)
