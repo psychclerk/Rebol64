@@ -71,6 +71,7 @@ fn mold_path(elems: &[PathElem], suffix: &str) -> String {
 pub fn form(v: &Value) -> String {
     match v {
         Value::String(s) => s.borrow().clone(),
+        Value::Char(c) => c.to_string(),
         Value::Block(items) => items
             .borrow()
             .iter()

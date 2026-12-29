@@ -8,6 +8,10 @@ pub struct ParseOpts {
     pub all: bool,
 }
 
+pub fn parse_segment(seg: &[Value]) -> Value {
+    segment_value(seg)
+}
+
 pub fn to_input(v: &Value) -> Res<Vec<Value>> {
     match v {
         Value::String(s) => Ok(s.borrow().chars().map(Value::Char).collect()),

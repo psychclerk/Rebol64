@@ -711,18 +711,17 @@ fn n_lowercase(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_load(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
-    match &a[0] {
-        Value::String(s) => {
-            let vals = crate::reader::load(&s.borrow()).map_err(Error::new)?;
-            Ok(Value::block(vals))
-        }
-        Value::File(f) => {
-            let src = std::fs::read_to_string(f.as_ref())
-                .map_err(|e| Error::new(format!("cannot read {f}: {e}")))?;
-            let vals = crate::reader::load(&src).map_err(Error::new)?;
-            Ok(Value::block(vals))
-        }
-        _ => Err(Error::new("load needs a string or file")),
+    let src = match &a[0] {
+        Value::String(s) => s.borrow().clone(),
+        Value::File(f) => std::fs::read_to_string(f.as_ref())
+            .map_err(|e| Error::new(format!("cannot read {f}: {e}")))?,
+        _ => return Err(Error::new("load needs a string or file")),
+    };
+    let vals = crate::reader::load(&src).map_err(Error::new)?;
+    if vals.len() == 1 {
+        Ok(vals.into_iter().next().unwrap())
+    } else {
+        Ok(Value::block(vals))
     }
 }
 fn n_attempt(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
@@ -1096,6 +1095,8 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "layout");
     special!(ev, "view");
     special!(ev, "unview");
+    special!(ev, "forever");
+    special!(ev, "rejoin");
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);
@@ -1113,6 +1114,8 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "bind", None, a1(), n_bind);
     simple!(ev, "read", None, vec![ArgSpec::eval("file"), ArgSpec::refined("data", "binary", ArgMode::Eval)], n_read);
     simple!(ev, "write", None, vec![ArgSpec::eval("file"), ArgSpec::eval("data")], n_write);
+    simple!(ev, "save", None, vec![ArgSpec::eval("file"), ArgSpec::eval("data")], n_write);
+    simple!(ev, "to-string", None, a1(), n_form);
     simple!(ev, "exists?", None, a1(), n_exists);
     simple!(ev, "delete", None, a1(), n_delete);
     simple!(ev, "sqrt", None, a1(), n_sqrt);

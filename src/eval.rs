@@ -590,7 +590,7 @@ fn eval_raw(ev: &mut Eval, v: &Value) -> Res<Value> {
             let inner = p.borrow().clone();
             eval_series(ev, &inner)
         }
-        Value::String(s) => run(&s.borrow(), ev),
+        Value::String(s) => Ok(Value::String(s.clone())),
         Value::File(f) => {
             let src = std::fs::read_to_string(f.as_ref())
                 .map_err(|e| Error::new(format!("cannot read {f}: {e}")))?;
@@ -682,6 +682,28 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             }
             Ok(Value::None)
         }
+        "rejoin" => {
+            let b = raw_block_arg(vals, pos, "rejoin")?;
+            let inner = b.borrow().clone();
+            let mut out = String::new();
+            for v in &inner {
+                let r = eval_raw(ev, v)?;
+                out.push_str(&form(&r));
+            }
+            Ok(Value::string(&out))
+        }
+        "forever" => {
+            let body = raw_block_arg(vals, pos, "forever")?;
+            loop {
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+            }
+            Ok(Value::None)
+        }
         "loop" => {
             let n = parse_expr(ev, vals, pos, 0)?;
             let n = as_int(&n, "loop")?;
@@ -753,7 +775,15 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             }
             let v = vals[*pos].clone();
             *pos += 1;
-            eval_raw(ev, &v)
+            match v {
+                Value::String(s) => run(&s.borrow(), ev),
+                Value::File(f) => {
+                    let src = std::fs::read_to_string(f.as_ref())
+                        .map_err(|e| Error::new(format!("cannot read {f}: {e}")))?;
+                    run(&src, ev)
+                }
+                other => eval_raw(ev, &other),
+            }
         }
         "reduce" => {
             let b = raw_block_arg(vals, pos, "reduce")?;
@@ -975,8 +1005,27 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 }
             }
             let series = parse_arg(ev, vals, pos)?;
-            let rules_b = raw_block_arg(vals, pos, "parse")?;
             let input = crate::parse::to_input(&series)?;
+            if let Some(Value::String(delim)) = vals.get(*pos) {
+                let delim: Vec<Value> = delim.borrow().chars().map(Value::Char).collect();
+                let mut parts: Vec<Value> = Vec::new();
+                let mut cur: Vec<Value> = Vec::new();
+                let mut i = 0;
+                while i < input.len() {
+                    if input[i..].starts_with(&delim) {
+                        parts.push(crate::parse::parse_segment(&cur));
+                        cur.clear();
+                        i += delim.len();
+                    } else {
+                        cur.push(input[i].clone());
+                        i += 1;
+                    }
+                }
+                parts.push(crate::parse::parse_segment(&cur));
+                *pos += 1;
+                return Ok(Value::block(parts));
+            }
+            let rules_b = raw_block_arg(vals, pos, "parse")?;
             let rules = rules_b.borrow().clone();
             crate::parse::run_parse(ev, &input, &rules, &opts)
         }
