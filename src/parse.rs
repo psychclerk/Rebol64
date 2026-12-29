@@ -274,7 +274,7 @@ fn match_alt(
                     i += 1;
                 }
             }
-            Value::Word(w) if w.ends_with('!') && ev.lookup(w).is_none() => {
+            Value::Word(w) if w.ends_with('!') => {
                 let want = w.trim_end_matches('!');
                 if *pos >= input.len() {
                     return Ok(false);

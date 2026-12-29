@@ -1048,6 +1048,19 @@ fn a1() -> Vec<ArgSpec> {
     vec![ArgSpec::eval("value")]
 }
 
+pub fn n_add_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_add(ev, a) }
+pub fn n_sub_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_sub(ev, a) }
+pub fn n_mul_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_mul(ev, a) }
+pub fn n_div_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_div(ev, a) }
+pub fn n_mod_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_mod(ev, a) }
+pub fn n_fdiv_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_fdiv(ev, a) }
+pub fn n_power_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_power(ev, a) }
+pub fn n_eq_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_eq(ev, a) }
+pub fn n_gt_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_gt(ev, a) }
+pub fn n_lt_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_lt(ev, a) }
+pub fn n_pick_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> { n_pick(ev, a) }
+pub fn read_stdin_line_pub() -> String { read_stdin_line() }
+
 pub fn register(ev: &mut Eval) {
 
     simple!(ev, "+", op("+", 5), a2(), n_add);
@@ -1123,6 +1136,10 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "loop");
     special!(ev, "repeat");
     special!(ev, "for");
+    special!(ev, "forall");
+    special!(ev, "forskip");
+    special!(ev, "all");
+    special!(ev, "unset");
     special!(ev, "foreach");
     special!(ev, "do");
     special!(ev, "reduce");

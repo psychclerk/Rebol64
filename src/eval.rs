@@ -31,6 +31,16 @@ impl Eval {
             collect: Vec::new(),
         };
         natives::register(&mut ev);
+        crate::dict::register_extended(&mut ev);
+        if let Some(Value::Object(sys)) = ev.global.get("system").cloned() {
+            let mut words: Vec<Value> = ev
+                .global
+                .keys()
+                .map(|k| Value::word(k))
+                .collect();
+            words.sort_by(|x, y| crate::format::mold(x).cmp(&crate::format::mold(y)));
+            sys.borrow_mut().insert("words".to_string(), Value::block(words));
+        }
         let mezz = include_str!("mezz.reb");
         if let Err(e) = run(mezz, &mut ev) {
             panic!("mezzanine boot failed: {}", e.message);
@@ -726,6 +736,38 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             }
             Ok(Value::None)
         }
+        "forall" => {
+            let series = parse_arg(ev, vals, pos)?;
+            let body = raw_block_arg(vals, pos, "forall")?;
+            let items = series_items(&series)?;
+            for _ in &items {
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+            }
+            Ok(Value::None)
+        }
+        "forskip" => {
+            let series = parse_arg(ev, vals, pos)?;
+            let step = as_int(&parse_expr(ev, vals, pos, 0)?, "forskip")?;
+            let body = raw_block_arg(vals, pos, "forskip")?;
+            let items = series_items(&series)?;
+            let step = if step == 0 { 1 } else { step as usize };
+            let mut i = 0;
+            while i < items.len() {
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+                i += step;
+            }
+            Ok(Value::None)
+        }
         "for" => {
             let var = match vals.get(*pos) {
                 Some(Value::Word(w)) => w.clone(),
@@ -1018,6 +1060,29 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 i += 1;
             }
             Ok(Value::None)
+        }
+        "all" => {
+            let b = raw_block_arg(vals, pos, "all")?;
+            let inner = b.borrow().clone();
+            let mut i = 0;
+            while i < inner.len() {
+                let mut p = i;
+                let r = parse_expr(ev, &inner, &mut p, 0)?;
+                i = p;
+                if !truthy(&r) {
+                    return Ok(Value::Logic(false));
+                }
+            }
+            Ok(Value::Logic(true))
+        }
+        "unset" => {
+            if let Some(Value::Word(w) | Value::LitWord(w)) = vals.get(*pos) {
+                let w = w.clone();
+                *pos += 1;
+                ev.set_word(&w, Value::Unset);
+                return Ok(Value::Unset);
+            }
+            Ok(Value::Unset)
         }
         "any?" | "all?" => {
             let b = raw_block_arg(vals, pos, name)?;

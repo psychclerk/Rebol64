@@ -1,4 +1,5 @@
 pub mod error;
+pub mod dict;
 pub mod eval;
 pub mod format;
 pub mod natives;
