@@ -185,6 +185,14 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
         if let Some(a) = action {
             set_facet(&face, "action", a);
         }
+        if style.to_lowercase() == "text-list" || style.to_lowercase() == "drop-list" {
+            if let Value::Object(o) = &face {
+                if let Some(Value::Block(d)) = o.borrow().get("data") {
+                    let rows = d.borrow().len() as i64;
+                    fsize.1 = fsize.1.max(rows * 20);
+                }
+            }
+        }
         if horizontal {
             cursor.0 += fsize.0 + 4;
         } else {
@@ -503,7 +511,7 @@ impl eframe::App for ViewApp {
                 Some(Value::Pair(w, h)) => (*w as f32, *h as f32),
                 _ => default_size,
             };
-            let fallback = ui.visuals().text_color();
+            let fallback = egui::Color32::from_gray(225);
             let rich = |t: &str| {
                 let mut r = egui::RichText::new(t);
                 r = r.color(color.unwrap_or(fallback));
