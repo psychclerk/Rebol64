@@ -91,6 +91,16 @@ impl Reader {
 
     fn read_value(&mut self) -> Result<Value, String> {
         match self.peek() {
+            Some('[') => {
+                self.pos += 1;
+                let inner = self.read_block(Some(']'))?;
+                Ok(Value::Block(Rc::new(RefCell::new(inner))))
+            }
+            Some('(') => {
+                self.pos += 1;
+                let inner = self.read_block(Some(')'))?;
+                Ok(Value::Paren(Rc::new(RefCell::new(inner))))
+            }
             Some('"') => self.read_string(),
             Some('{') => self.read_braced_string(),
             Some('\'') => {
