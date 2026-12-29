@@ -3,6 +3,7 @@ use crate::format::form;
 use crate::natives;
 use crate::reader;
 use crate::value::{ArgMode, ArgSpec, Func, PathElem, Value};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -213,7 +214,8 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                         *pos += 1;
                         return Ok(Value::Native(n));
                     }
-                    let (args, _enabled, new_pos) = gather_args(ev, &n.spec, vals, *pos)?;
+                    let (args, _enabled, new_pos) =
+                        gather_args_with(ev, &n.spec, vals, *pos, Vec::new(), false)?;
                     *pos = new_pos;
                     return (n.f)(ev, args);
                 }
@@ -278,9 +280,22 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                                 })
                                 .collect();
                             let (args, enabled, new_pos) =
-                                gather_args_with(ev, &f.spec, vals, *pos, preset)?;
+                                gather_args_with(ev, &f.spec, vals, *pos, preset, true)?;
                             *pos = new_pos;
                             return apply_func(ev, &f, args, enabled);
+                        }
+                        Value::Native(n) if !n.special && all_words && elems.len() > 1 => {
+                            let preset: Vec<String> = elems[1..]
+                                .iter()
+                                .map(|e| match e {
+                                    PathElem::Word(r) => r.to_string(),
+                                    _ => String::new(),
+                                })
+                                .collect();
+                            let (args, _enabled, new_pos) =
+                                gather_args_with(ev, &n.spec, vals, *pos, preset, false)?;
+                            *pos = new_pos;
+                            return (n.f)(ev, args);
                         }
                         Value::Native(n) if n.special && all_words && elems.len() > 1 => {
                             let preset: Vec<String> = elems[1..]
@@ -319,7 +334,7 @@ fn gather_args(
     vals: &[Value],
     word_pos: usize,
 ) -> Res<(Vec<Value>, Vec<String>, usize)> {
-    gather_args_with(ev, spec, vals, word_pos, Vec::new())
+    gather_args_with(ev, spec, vals, word_pos, Vec::new(), true)
 }
 
 fn gather_args_with(
@@ -328,6 +343,7 @@ fn gather_args_with(
     vals: &[Value],
     word_pos: usize,
     preset: Vec<String>,
+    consume_ref_args: bool,
 ) -> Res<(Vec<Value>, Vec<String>, usize)> {
     let mut i = word_pos + 1;
     let mut enabled: Vec<String> = preset;
@@ -346,8 +362,16 @@ fn gather_args_with(
                 args.push(Value::None);
                 continue;
             }
+            if !consume_ref_args {
+                args.push(Value::Logic(true));
+                continue;
+            }
         }
         if i >= vals.len() {
+            if arg.refinement.is_some() {
+                args.push(Value::None);
+                continue;
+            }
             return Err(Error::new(format!("missing argument {}", arg.name)));
         }
         let v = match arg.mode {
@@ -567,6 +591,11 @@ fn eval_raw(ev: &mut Eval, v: &Value) -> Res<Value> {
             eval_series(ev, &inner)
         }
         Value::String(s) => run(&s.borrow(), ev),
+        Value::File(f) => {
+            let src = std::fs::read_to_string(f.as_ref())
+                .map_err(|e| Error::new(format!("cannot read {f}: {e}")))?;
+            run(&src, ev)
+        }
         other => parse_primary_value(ev, other),
     }
 }
@@ -954,6 +983,27 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
         "charset" => {
             let v = parse_arg(ev, vals, pos)?;
             crate::parse::build_charset(ev, &v)
+        }
+        "REBOL" => {
+            let header = raw_block_arg(vals, pos, "REBOL")?;
+            let inner = header.borrow().clone();
+            let mut obj: HashMap<String, Value> = HashMap::new();
+            let mut i = 0;
+            while i < inner.len() {
+                if let Value::SetWord(w) = &inner[i] {
+                    let mut p = i + 1;
+                    let val = parse_expr(ev, &inner, &mut p, 0)?;
+                    obj.insert(w.to_string(), val);
+                    i = p;
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(Value::Object(sys)) = ev.global.get("system").cloned() {
+                sys.borrow_mut()
+                    .insert("script".to_string(), Value::Object(Rc::new(RefCell::new(obj))));
+            }
+            Ok(Value::None)
         }
         "collect" => {
             let b = raw_block_arg(vals, pos, "collect")?;

@@ -31,6 +31,7 @@ fn main() {
     let mut quiet = false;
     let mut code: Option<String> = None;
     let mut script: Option<String> = None;
+    let mut script_args: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -46,7 +47,13 @@ fn main() {
                 eprintln!("Unknown option: {other}");
                 std::process::exit(2);
             }
-            path => script = Some(path.to_string()),
+            path => {
+                if script.is_none() {
+                    script = Some(path.to_string());
+                } else {
+                    script_args.push(path.to_string());
+                }
+            }
         }
         i += 1;
     }
@@ -56,6 +63,18 @@ fn main() {
     }
 
     let mut ev = eval::Eval::new();
+    if !script_args.is_empty() {
+        let args_block = rebol64::value::Value::block(
+            script_args.iter().map(|a| rebol64::value::Value::string(a)).collect(),
+        );
+        if let Some(rebol64::value::Value::Object(sys)) = ev.global.get("system").cloned() {
+            if let Some(rebol64::value::Value::Object(opts)) =
+                sys.borrow().get("options").cloned()
+            {
+                opts.borrow_mut().insert("args".to_string(), args_block);
+            }
+        }
+    }
 
     if let Some(c) = code {
         run_source(&c, &mut ev, false);

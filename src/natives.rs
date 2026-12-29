@@ -1,7 +1,7 @@
 use crate::error::{Error, Res};
 use crate::eval::Eval;
 use crate::format::{form, mold};
-use crate::value::{ArgSpec, Value};
+use crate::value::{ArgMode, ArgSpec, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -710,7 +710,13 @@ fn n_load(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
             let vals = crate::reader::load(&s.borrow()).map_err(Error::new)?;
             Ok(Value::block(vals))
         }
-        _ => Err(Error::new("load needs a string")),
+        Value::File(f) => {
+            let src = std::fs::read_to_string(f.as_ref())
+                .map_err(|e| Error::new(format!("cannot read {f}: {e}")))?;
+            let vals = crate::reader::load(&src).map_err(Error::new)?;
+            Ok(Value::block(vals))
+        }
+        _ => Err(Error::new("load needs a string or file")),
     }
 }
 fn n_attempt(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
@@ -765,6 +771,61 @@ fn n_body_of(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 fn n_bind(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
     Ok(a[0].clone())
+}
+
+fn file_path(v: &Value) -> Res<String> {
+    match v {
+        Value::File(f) => Ok(f.to_string()),
+        Value::String(s) => Ok(s.borrow().clone()),
+        _ => Err(Error::new("expected a file!")),
+    }
+}
+
+fn n_read(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let path = file_path(&a[0])?;
+    let binary = !matches!(a.get(1), None | Some(Value::None));
+    if binary {
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Value::Binary(Rc::new(RefCell::new(bytes)))),
+            Err(e) => Err(Error::new(format!("cannot read {path}: {e}"))),
+        }
+    } else {
+        match std::fs::read_to_string(&path) {
+            Ok(s) => Ok(Value::string(&s)),
+            Err(e) => Err(Error::new(format!("cannot read {path}: {e}"))),
+        }
+    }
+}
+
+fn n_write(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let path = file_path(&a[0])?;
+    let data = match &a[1] {
+        Value::String(s) => s.borrow().clone().into_bytes(),
+        Value::Binary(b) => b.borrow().clone(),
+        Value::Block(b) => crate::format::mold(&Value::Block(b.clone())).into_bytes(),
+        other => crate::format::form(other).into_bytes(),
+    };
+    match std::fs::write(&path, data) {
+        Ok(_) => Ok(a[1].clone()),
+        Err(e) => Err(Error::new(format!("cannot write {path}: {e}"))),
+    }
+}
+
+fn n_exists(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let path = file_path(&a[0])?;
+    Ok(Value::Logic(std::path::Path::new(&path).exists()))
+}
+
+fn n_delete(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = ev;
+    let path = file_path(&a[0])?;
+    match std::fs::remove_file(&path) {
+        Ok(_) => Ok(Value::Logic(true)),
+        Err(e) => Err(Error::new(format!("cannot delete {path}: {e}"))),
+    }
 }
 
 fn make_system_object(ev: &Eval) -> Value {
@@ -898,6 +959,7 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "keep");
     special!(ev, "parse");
     special!(ev, "charset");
+    special!(ev, "REBOL");
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);
@@ -913,6 +975,10 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "values-of", None, a1(), n_values_of);
     simple!(ev, "body-of", None, a1(), n_body_of);
     simple!(ev, "bind", None, a1(), n_bind);
+    simple!(ev, "read", None, vec![ArgSpec::eval("file"), ArgSpec::refined("data", "binary", ArgMode::Eval)], n_read);
+    simple!(ev, "write", None, vec![ArgSpec::eval("file"), ArgSpec::eval("data")], n_write);
+    simple!(ev, "exists?", None, a1(), n_exists);
+    simple!(ev, "delete", None, a1(), n_delete);
 
     for name in ["digit", "letter", "alpha", "alphanum", "whitespace", "space", "upper", "lower", "hex"] {
         if let Some(r) = crate::parse::predefined_charset(name) {

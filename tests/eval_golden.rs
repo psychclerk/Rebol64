@@ -228,3 +228,33 @@ fn parse_blocks() {
     assert_eq!(out("print parse [a b c] [some word!]"), "true\n");
     assert_eq!(out("print parse [1 2 3] [copy nums some integer!] print nums"), "true\n1 2 3\n");
 }
+
+#[test]
+fn file_scheme() {
+    let dir = std::env::temp_dir().join(format!("rebol64-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("hello.txt");
+    let path = format!("%{}", f.display());
+    let src = format!("write {path} \"hi there\" print exists? {path} print read {path} print length? read/binary {path} delete {path} print exists? {path}");
+    assert_eq!(out(&src), "true\nhi there\n8\nfalse\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn script_header() {
+    assert_eq!(
+        out("REBOL [title: \"Demo\" version: 1.2] print system/script/title print system/script/version"),
+        "Demo\n1.2\n"
+    );
+}
+
+#[test]
+fn do_file() {
+    let dir = std::env::temp_dir().join(format!("rebol64-do-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("s.r");
+    std::fs::write(&f, "print 40 + 2").unwrap();
+    let src = format!("do %{}", f.display());
+    assert_eq!(out(&src), "42\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
