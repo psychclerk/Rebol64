@@ -22,6 +22,7 @@ pub enum ArgMode {
     Eval,
     Lit,
     Get,
+    Flag,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +111,13 @@ impl PartialEq for Native {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ImageData {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     None,
     Unset,
@@ -144,6 +152,7 @@ pub enum Value {
     Object(Rc<RefCell<HashMap<String, Value>>>),
     Error(Rc<ErrorV>),
     Charset(Rc<Vec<(char, char)>>),
+    Image(Rc<RefCell<ImageData>>),
 }
 
 impl Value {

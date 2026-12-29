@@ -34,6 +34,7 @@ impl Eval {
         };
         natives::register(&mut ev);
         crate::dict::register_extended(&mut ev);
+        crate::api::register_api(&mut ev);
         if let Some(Value::Object(sys)) = ev.global.get("system").cloned() {
             let mut words: Vec<Value> = ev
                 .global
@@ -106,7 +107,7 @@ fn usage_line(name: &str, spec: &[crate::value::ArgSpec]) -> String {
             match a.mode {
                 crate::value::ArgMode::Lit => s.push('\''),
                 crate::value::ArgMode::Get => s.push(':'),
-                crate::value::ArgMode::Eval => {}
+                _ => {}
             }
             s.push_str(&a.name);
         }
@@ -156,6 +157,14 @@ fn current_dir_value() -> Res<Value> {
         s.push('/');
     }
     Ok(Value::File(Rc::from(s)))
+}
+
+pub fn eval_expr_slice(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
+    parse_expr(ev, vals, pos, 0)
+}
+
+pub fn apply_pub(ev: &mut Eval, f: &Rc<crate::value::Func>, args: Vec<Value>) -> Res<Value> {
+    apply_func(ev, f, args, Vec::new())
 }
 
 pub fn eval_series(ev: &mut Eval, vals: &[Value]) -> Res<Value> {
@@ -446,8 +455,10 @@ fn gather_args_with(
                 continue;
             }
             if !consume_ref_args {
-                args.push(Value::Logic(true));
-                continue;
+                if arg.mode == crate::value::ArgMode::Flag {
+                    args.push(Value::Logic(true));
+                    continue;
+                }
             }
         }
         if i >= vals.len() {
@@ -459,6 +470,10 @@ fn gather_args_with(
         }
         let v = match arg.mode {
             ArgMode::Eval => parse_arg(ev, vals, &mut i)?,
+            ArgMode::Flag => {
+                args.push(Value::Logic(true));
+                continue;
+            }
             ArgMode::Lit => {
                 let v = lit_transform(&vals[i]);
                 i += 1;
@@ -930,29 +945,131 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             let b = raw_block_arg(vals, pos, "reduce")?;
             let inner = b.borrow().clone();
             let mut out = Vec::new();
-            for v in &inner {
-                out.push(eval_raw(ev, v)?);
+            let mut p = 0;
+            while p < inner.len() {
+                let v = parse_expr(ev, &inner, &mut p, 0)?;
+                out.push(v);
             }
             Ok(Value::block(out))
         }
         "compose" => {
+            let deep = preset.iter().any(|r| r == "deep");
             let b = raw_block_arg(vals, pos, "compose")?;
             let inner = b.borrow().clone();
-            let mut out = Vec::new();
-            for v in &inner {
-                match v {
-                    Value::Paren(p) => {
-                        let pi = p.borrow().clone();
-                        out.push(eval_series(ev, &pi)?);
+            fn compose_inner(
+                ev: &mut Eval,
+                vals: &[Value],
+                deep: bool,
+            ) -> Res<Vec<Value>> {
+                let mut out = Vec::new();
+                for v in vals {
+                    match v {
+                        Value::Paren(p) => {
+                            let pi = p.borrow().clone();
+                            out.push(eval_series(ev, &pi)?);
+                        }
+                        Value::Block(b) if deep => {
+                            let bi = b.borrow().clone();
+                            let sub = compose_inner(ev, &bi, deep)?;
+                            out.push(Value::block(sub));
+                        }
+                        other => out.push(other.clone()),
                     }
-                    other => out.push(other.clone()),
                 }
+                Ok(out)
             }
+            let out = compose_inner(ev, &inner, deep)?;
             Ok(Value::block(out))
         }
         "break" => {
+            if preset.iter().any(|r| r == "return") {
+                let v = parse_expr(ev, vals, pos, 0).unwrap_or(Value::None);
+                ev.return_value = Some(v.clone());
+                ev.break_requested = true;
+                return Ok(v);
+            }
             ev.break_requested = true;
             Ok(Value::None)
+        }
+        "++" | "--" => {
+            let delta = if name == "++" { 1i64 } else { -1 };
+            let w = match vals.get(*pos) {
+                Some(Value::Word(w)) => {
+                    let w = w.clone();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::LitWord(w)) => {
+                    let w = w.clone();
+                    *pos += 1;
+                    w
+                }
+                _ => return Err(Error::new(format!("{name} needs a word"))),
+            };
+            let cur = ev.lookup(&w).unwrap_or(Value::Integer(0));
+            let old = match &cur {
+                Value::Integer(i) => *i,
+                _ => return Err(Error::new(format!("{name} needs an integer word"))),
+            };
+            ev.set_word(&w, Value::Integer(old + delta));
+            Ok(Value::Integer(old))
+        }
+        "default" => {
+            let w = match vals.get(*pos) {
+                Some(Value::Word(w)) => {
+                    let w = w.clone();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::LitWord(w)) => {
+                    let w = w.clone();
+                    *pos += 1;
+                    w
+                }
+                Some(Value::GetWord(w)) => {
+                    let w = w.clone();
+                    *pos += 1;
+                    w
+                }
+                _ => return Err(Error::new("default needs a word")),
+            };
+            if ev.lookup(&w).is_none() {
+                let v = parse_expr(ev, vals, pos, 0)?;
+                ev.set_word(&w, v);
+            }
+            Ok(Value::None)
+        }
+        "map-each" => {
+            let mut vars: Vec<Rc<str>> = Vec::new();
+            while let Some(Value::Word(w)) = vals.get(*pos) {
+                if !vars.is_empty() && !matches!(vals.get(*pos + 1), Some(Value::Word(_))) {
+                    break;
+                }
+                vars.push(w.clone());
+                *pos += 1;
+            }
+            if vars.is_empty() {
+                return Err(Error::new("map-each needs at least one word"));
+            }
+            let series = parse_expr(ev, vals, pos, 0)?;
+            let body = raw_block_arg(vals, pos, "map-each")?;
+            let items = series_items(&series)?;
+            let width = vars.len();
+            let mut out: Vec<Value> = Vec::new();
+            let mut k = 0;
+            while k + width <= items.len() {
+                for (j, var) in vars.iter().enumerate() {
+                    ev.set_word(var, items[k + j].clone());
+                }
+                let inner = body.borrow().clone();
+                out.push(eval_series(ev, &inner)?);
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+                k += width;
+            }
+            Ok(Value::block(out))
         }
         "return" => {
             let v = parse_expr(ev, vals, pos, 0)?;
@@ -965,6 +1082,14 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
         }
         "catch" => {
             let b = raw_block_arg(vals, pos, "catch")?;
+            if preset.iter().any(|r| r == "name") {
+                match vals.get(*pos) {
+                    Some(Value::Word(_)) | Some(Value::LitWord(_)) | Some(Value::GetWord(_)) => {
+                        *pos += 1;
+                    }
+                    _ => {}
+                }
+            }
             let inner = b.borrow().clone();
             match eval_series(ev, &inner) {
                 Ok(v) => Ok(v),
@@ -985,7 +1110,7 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 }))),
             }
         }
-        "func" | "function" => {
+        "func" | "function" | "funct" => {
             let spec_b = raw_block_arg(vals, pos, "func")?;
             let body_b = raw_block_arg(vals, pos, "func")?;
             let spec_inner = spec_b.borrow().clone();
@@ -1007,6 +1132,39 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 refinements: Vec::new(),
                 body: body_b,
             })))
+        }
+        "has" => {
+            let locals_b = raw_block_arg(vals, pos, "has")?;
+            let body_b = raw_block_arg(vals, pos, "has")?;
+            let locals: Vec<Rc<str>> = locals_b
+                .borrow()
+                .iter()
+                .filter_map(|v| match v {
+                    Value::Word(w) => Some(w.clone()),
+                    _ => None,
+                })
+                .collect();
+            Ok(Value::Function(Rc::new(Func {
+                name: None,
+                spec: Vec::new(),
+                locals,
+                refinements: Vec::new(),
+                body: body_b,
+            })))
+        }
+        "any" => {
+            let b = raw_block_arg(vals, pos, "any")?;
+            let inner = b.borrow().clone();
+            let mut i = 0;
+            while i < inner.len() {
+                let mut p = i;
+                let r = parse_expr(ev, &inner, &mut p, 0)?;
+                i = p;
+                if truthy(&r) && !matches!(r, Value::Logic(false) | Value::None) {
+                    return Ok(r);
+                }
+            }
+            Ok(Value::Logic(false))
         }
         "context" => {
             let spec_b = raw_block_arg(vals, pos, "context")?;
@@ -1079,7 +1237,14 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             let inner = body.borrow().clone();
             eval_series(ev, &inner)
         }
-        "quit" | "halt" => {
+        "quit" | "halt" | "q" => {
+            if preset.iter().any(|r| r == "return") {
+                if let Some(Value::Integer(i)) = vals.get(*pos) {
+                    ev.halt_code = Some(*i as i32);
+                    *pos += 1;
+                    return Ok(Value::None);
+                }
+            }
             ev.halt_code = Some(0);
             Ok(Value::None)
         }
@@ -1313,10 +1478,12 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
         }
         "do-events" => Ok(Value::None),
         "switch" => {
+            let all_mode = preset.iter().any(|r| r == "all");
             let v = parse_expr(ev, vals, pos, 0)?;
             let cases = raw_block_arg(vals, pos, "switch")?;
             let cases = cases.borrow().clone();
             let mut i = 0;
+            let mut last = Value::None;
             while i < cases.len() {
                 if matches!(&cases[i], Value::Word(w) if norm(w) == "default") {
                     if i + 1 < cases.len() {
@@ -1331,16 +1498,21 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                     break;
                 }
                 if crate::natives::values_equal(&c, &v) {
-                    return eval_raw(ev, &cases[i]);
+                    last = eval_raw(ev, &cases[i])?;
+                    if !all_mode {
+                        return Ok(last);
+                    }
                 }
                 i += 1;
             }
-            Ok(Value::None)
+            Ok(last)
         }
         "case" => {
+            let all_mode = preset.iter().any(|r| r == "all");
             let cases = raw_block_arg(vals, pos, "case")?;
             let cases = cases.borrow().clone();
             let mut i = 0;
+            let mut last = Value::None;
             while i < cases.len() {
                 let mut p = i;
                 let c = parse_expr(ev, &cases, &mut p, 0)?;
@@ -1349,16 +1521,20 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                     break;
                 }
                 if truthy(&c) {
-                    return eval_raw(ev, &cases[i]);
+                    last = eval_raw(ev, &cases[i])?;
+                    if !all_mode {
+                        return Ok(last);
+                    }
                 }
                 i += 1;
             }
-            Ok(Value::None)
+            Ok(last)
         }
         "all" => {
             let b = raw_block_arg(vals, pos, "all")?;
             let inner = b.borrow().clone();
             let mut i = 0;
+            let mut last = Value::Logic(true);
             while i < inner.len() {
                 let mut p = i;
                 let r = parse_expr(ev, &inner, &mut p, 0)?;
@@ -1366,8 +1542,9 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 if !truthy(&r) {
                     return Ok(Value::Logic(false));
                 }
+                last = r;
             }
-            Ok(Value::Logic(true))
+            Ok(last)
         }
         "unset" => {
             if let Some(Value::Word(w) | Value::LitWord(w)) = vals.get(*pos) {
@@ -1447,8 +1624,17 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             crate::parse::build_charset(ev, &v)
         }
         "layout" => {
-            let spec = raw_block_arg(vals, pos, "layout")?;
-            let inner = spec.borrow().clone();
+            let inner = match vals.get(*pos) {
+                Some(Value::Block(_)) => {
+                    let spec = raw_block_arg(vals, pos, "layout")?;
+                    let inner = spec.borrow().clone();
+                    inner
+                }
+                _ => match parse_expr(ev, vals, pos, 0)? {
+                    Value::Block(b) => b.borrow().clone(),
+                    _ => return Err(Error::new("layout needs a block")),
+                },
+            };
             crate::view::layout(ev, &inner)
         }
         "view" => {
@@ -1555,4 +1741,18 @@ pub fn series_items(v: &Value) -> Res<Vec<Value>> {
         Value::Binary(b) => Ok(b.borrow().iter().map(|x| Value::Integer(*x as i64)).collect()),
         _ => Err(Error::new("not a series")),
     }
+}
+
+pub fn eval_value_pub(ev: &mut Eval, v: &Value) -> Res<Value> {
+    eval_raw(ev, v)
+}
+
+pub fn gather_args_pub(
+    ev: &mut Eval,
+    spec: &[crate::value::ArgSpec],
+    vals: &[Value],
+    pos: usize,
+    preset: Vec<String>,
+) -> Res<(Vec<Value>, Vec<String>, usize)> {
+    gather_args_with(ev, spec, vals, pos, preset, false)
 }

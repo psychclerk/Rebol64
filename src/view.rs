@@ -1,89 +1,239 @@
 use crate::error::{Error, Res};
 use crate::eval::Eval;
-use crate::value::Value;
+use crate::value::{ImageData, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub fn make_face(style: &str, text: Option<String>, action: Option<Value>, size: Option<(i64, i64)>) -> Value {
+const VID_WORDS: &[&str] = &[
+    "h1", "h2", "h3", "h4", "label", "text", "bold", "italic", "underline", "button", "field",
+    "area", "text-list", "drop-list", "image", "box", "panel", "slider", "progress", "check",
+    "radio",
+];
+
+const FACET_WORDS: &[&str] = &[
+    "size", "at", "origin", "offset", "text", "data", "color", "image", "font", "font-size",
+    "font-name", "font-color", "rate", "options", "action", "react", "feel", "words", "visible",
+    "enabled", "tooltip", "cursor",
+];
+
+pub fn make_face(style: &str) -> Value {
     let mut obj: HashMap<String, Value> = HashMap::new();
     obj.insert("style".to_string(), Value::word(style));
-    obj.insert(
-        "text".to_string(),
-        text.map(|t| Value::string(&t)).unwrap_or(Value::None),
-    );
-    obj.insert("action".to_string(), action.unwrap_or(Value::None));
-    obj.insert(
-        "size".to_string(),
-        size.map(|(w, h)| Value::Pair(w, h)).unwrap_or(Value::None),
-    );
+    obj.insert("text".to_string(), Value::None);
+    obj.insert("data".to_string(), Value::None);
+    obj.insert("action".to_string(), Value::None);
+    obj.insert("size".to_string(), Value::None);
     obj.insert("offset".to_string(), Value::Pair(0, 0));
+    obj.insert("color".to_string(), Value::None);
+    obj.insert("image".to_string(), Value::None);
+    obj.insert("font".to_string(), Value::None);
+    obj.insert("words".to_string(), Value::None);
+    obj.insert("visible".to_string(), Value::Logic(true));
     Value::Object(Rc::new(RefCell::new(obj)))
+}
+
+fn set_facet(face: &Value, key: &str, v: Value) {
+    if let Value::Object(o) = face {
+        o.borrow_mut().insert(key.to_string(), v);
+    }
+}
+
+fn is_directive(w: &str) -> bool {
+    matches!(w, "return" | "across" | "back" | "space" | "pad" | "at" | "origin")
 }
 
 pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
     let mut faces: Vec<Value> = Vec::new();
     let mut i = 0;
     while i < spec.len() {
-        match &spec[i] {
-            Value::Word(style) => {
-                let style = style.to_string();
-                let mut text = None;
-                let mut action = None;
-                let mut size = None;
+        let style = match &spec[i] {
+            Value::Word(w) => Some(w.to_string()),
+            Value::LitWord(w) => Some(w.to_string()),
+            _ => None,
+        };
+        let style = match style {
+            Some(s) if !is_directive(&s.to_lowercase()) => s,
+            Some(s) => {
+                let s = s.to_lowercase();
+                if s == "space" || s == "at" || s == "origin" {
+                    if matches!(spec.get(i + 1), Some(Value::Pair(_, _))) {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            None => {
+                if let Value::Block(b) = &spec[i] {
+                    let inner = b.borrow().clone();
+                    faces.push(layout(ev, &inner)?);
+                }
                 i += 1;
-                while i < spec.len() {
-                    match &spec[i] {
-                        Value::String(t) => {
-                            text = Some(t.borrow().clone());
+                continue;
+            }
+        };
+        i += 1;
+        let face = make_face(&style.to_lowercase());
+        let mut action: Option<Value> = None;
+        while i < spec.len() {
+            match &spec[i] {
+                Value::String(t) => {
+                    set_facet(&face, "text", Value::string(&t.borrow()));
+                    i += 1;
+                }
+                Value::Pair(w, h) => {
+                    set_facet(&face, "size", Value::Pair(*w, *h));
+                    i += 1;
+                }
+                Value::Block(b) => {
+                    action = Some(Value::Block(b.clone()));
+                    i += 1;
+                }
+                Value::Image(_) => {
+                    set_facet(&face, "image", spec[i].clone());
+                    i += 1;
+                }
+                Value::Tuple(_) => {
+                    set_facet(&face, "color", spec[i].clone());
+                    i += 1;
+                }
+                Value::Word(w) | Value::LitWord(w) => {
+                    let fw = w.to_lowercase();
+                    if is_directive(&fw) {
+                        break;
+                    }
+                    match fw.as_str() {
+                        "size" | "at" | "origin" | "offset" | "data" | "color" | "image"
+                        | "font" | "font-size" | "react" | "words" | "options" => {
                             i += 1;
-                        }
-                        Value::Block(b) => {
-                            action = Some(Value::Block(b.clone()));
-                            i += 1;
-                        }
-                        Value::Pair(w, h) => {
-                            size = Some((*w, *h));
-                            i += 1;
-                        }
-                        Value::SetWord(w) if w.as_ref() == "size" => {
-                            if let Some(Value::Pair(w2, h2)) = spec.get(i + 1) {
-                                size = Some((*w2, *h2));
-                                i += 2;
-                            } else {
-                                i += 1;
+                            if i >= spec.len() {
+                                break;
                             }
-                        }
-                        Value::Word(w) if w.as_ref() == "react" => {
-                            if let Some(Value::Block(b)) = spec.get(i + 1) {
-                                action = Some(Value::Block(b.clone()));
-                                i += 2;
-                            } else {
-                                i += 1;
+                            if fw == "react" {
+                                if let Value::Block(b) = &spec[i] {
+                                    action = Some(Value::Block(b.clone()));
+                                    i += 1;
+                                }
+                                continue;
                             }
+                            let v = crate::eval::eval_expr_slice(ev, spec, &mut i)?;
+                            let key = if fw == "at" || fw == "origin" || fw == "offset" {
+                                "offset"
+                            } else if fw == "font-size" {
+                                "font"
+                            } else {
+                                fw.as_str()
+                            };
+                            set_facet(&face, key, v);
                         }
                         _ => break,
                     }
                 }
-                faces.push(make_face(&style, text, action, size));
-            }
-            Value::Block(b) => {
-                let inner = b.borrow().clone();
-                if let Value::Block(pane) = layout(ev, &inner)? {
-                    faces.push(Value::Block(pane));
+                _ => {
+                    i += 1;
                 }
-                i += 1;
-            }
-            _ => {
-                i += 1;
             }
         }
+        if let Some(a) = action {
+            set_facet(&face, "action", a);
+        }
+        faces.push(face);
     }
     Ok(Value::block(faces))
 }
 
+fn solid_image(w: u32, h: u32, r: u8, g: u8, b: u8) -> Value {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..w * h {
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    Value::Image(Rc::new(RefCell::new(ImageData {
+        width: w,
+        height: h,
+        rgba,
+    })))
+}
+
+pub fn make_svv() -> Value {
+    let mut svv: HashMap<String, Value> = HashMap::new();
+    svv.insert(
+        "vid-words".to_string(),
+        Value::block(VID_WORDS.iter().map(|w| Value::word(w)).collect()),
+    );
+    let mut styles: Vec<Value> = Vec::new();
+    for w in VID_WORDS {
+        let mut so: HashMap<String, Value> = HashMap::new();
+        so.insert(
+            "words".to_string(),
+            match *w {
+                "text-list" | "drop-list" => Value::block(vec![Value::word("data")]),
+                "image" => Value::block(vec![Value::word("image")]),
+                "button" | "field" | "area" => Value::block(vec![Value::word("action")]),
+                _ => Value::None,
+            },
+        );
+        styles.push(Value::word(w));
+        styles.push(Value::Object(Rc::new(RefCell::new(so))));
+    }
+    svv.insert("vid-styles".to_string(), Value::block(styles));
+    svv.insert(
+        "facet-words".to_string(),
+        Value::block(FACET_WORDS.iter().map(|w| Value::word(w)).collect()),
+    );
+    let stock_colors: [(&str, u8, u8, u8); 8] = [
+        ("red", 255, 0, 0),
+        ("green", 0, 200, 0),
+        ("blue", 0, 0, 255),
+        ("yellow", 255, 255, 0),
+        ("cyan", 0, 255, 255),
+        ("magenta", 255, 0, 255),
+        ("orange", 255, 160, 0),
+        ("gray", 128, 128, 128),
+    ];
+    let mut stock: Vec<Value> = Vec::new();
+    for (label, r, g, b) in stock_colors {
+        stock.push(Value::string(label));
+        stock.push(solid_image(24, 24, r, g, b));
+    }
+    svv.insert("image-stock".to_string(), Value::block(stock));
+    svv.insert("screen-size".to_string(), Value::Pair(1024, 768));
+    Value::Object(Rc::new(RefCell::new(svv)))
+}
+
+pub fn set_face(_ev: &mut Eval, face: &Value, val: &Value) -> Res<Value> {
+    if let Value::Object(_) = face {
+        set_facet(face, "text", val.clone());
+    }
+    Ok(face.clone())
+}
+
+pub fn focus(_ev: &mut Eval, face: &Value) -> Res<Value> {
+    Ok(face.clone())
+}
+
+pub fn center_face(_ev: &mut Eval, pane: &Value) -> Res<Value> {
+    if let Value::Object(o) = pane {
+        let (sw, sh) = (1024i64, 768i64);
+        let (w, h) = match o.borrow().get("size") {
+            Some(Value::Pair(w, h)) => (*w, *h),
+            _ => (sw, sh),
+        };
+        o.borrow_mut()
+            .insert("offset".to_string(), Value::Pair((sw - w) / 2, (sh - h) / 2));
+    }
+    Ok(pane.clone())
+}
+
+pub fn show_hide(_ev: &mut Eval, face: &Value, visible: bool) -> Res<Value> {
+    set_facet(face, "visible", Value::Logic(visible));
+    Ok(face.clone())
+}
+
 pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
-    let _ = ev;
     #[cfg(feature = "gui")]
     {
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -91,11 +241,11 @@ pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
                 "view: no display available (headless environment)".to_string(),
             ));
         }
-        return run_window(pane);
+        return run_window(ev, pane);
     }
     #[cfg(not(feature = "gui"))]
     {
-        let _ = pane;
+        let _ = (ev, pane);
         Err(Error::new(
             "view: GUI support not compiled in (build with --features gui)".to_string(),
         ))
@@ -103,12 +253,16 @@ pub fn view(ev: &mut Eval, pane: &Value) -> Res<Value> {
 }
 
 #[cfg(feature = "gui")]
-fn run_window(pane: &Value) -> Res<Value> {
+fn run_window(ev: &mut Eval, pane: &Value) -> Res<Value> {
     let faces = match pane {
         Value::Block(b) => b.borrow().clone(),
         _ => vec![pane.clone()],
     };
-    let app = ViewApp { faces };
+    let app = ViewApp {
+        ev: std::rc::Rc::new(std::cell::RefCell::new(Eval::new())),
+        faces,
+        event_funcs: ev.event_funcs.clone(),
+    };
     let options = eframe::NativeOptions::default();
     match eframe::run_native("Rebol64", options, Box::new(|_cc| Ok(Box::new(app)))) {
         Ok(_) => Ok(Value::Logic(true)),
@@ -118,37 +272,118 @@ fn run_window(pane: &Value) -> Res<Value> {
 
 #[cfg(feature = "gui")]
 struct ViewApp {
+    ev: Rc<RefCell<Eval>>,
     faces: Vec<Value>,
+    event_funcs: Vec<Value>,
+}
+
+#[cfg(feature = "gui")]
+impl ViewApp {
+    fn dispatch_key(&mut self, key: char) {
+        let mut ev = self.ev.borrow_mut();
+        let mut eobj: HashMap<String, Value> = HashMap::new();
+        eobj.insert("type".to_string(), Value::word("key"));
+        eobj.insert("key".to_string(), Value::Char(key));
+        let event = Value::Object(Rc::new(RefCell::new(eobj)));
+        let funcs = self.event_funcs.clone();
+        for f in funcs {
+            if let Value::Function(fc) = &f {
+                let args = vec![f.clone(), event.clone()];
+                let _ = crate::eval::apply_pub(&mut ev, fc, args);
+            }
+        }
+        let out = std::mem::take(&mut ev.out);
+        if !out.is_empty() {
+            print!("{out}");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+        }
+    }
 }
 
 #[cfg(feature = "gui")]
 impl eframe::App for ViewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.heading("Rebol64 View");
-        for face in &self.faces {
-            if let Value::Object(o) = face {
-                let o = o.borrow();
-                let style = o
-                    .get("style")
-                    .map(|v| crate::format::form(v))
-                    .unwrap_or_default();
-                let text = o
-                    .get("text")
-                    .map(|v| crate::format::form(v))
-                    .unwrap_or_default();
-                match style.as_str() {
-                    "button" => {
-                        let _ = ui.button(if text.is_empty() { "button" } else { &text });
-                    }
-                    "field" => {
-                        let mut t = text.clone();
-                        ui.text_edit_singleline(&mut t);
-                    }
-                    _ => {
-                        ui.label(if text.is_empty() { &style } else { &text });
+        for key in [
+            egui::Key::A,
+            egui::Key::B,
+            egui::Key::C,
+            egui::Key::Enter,
+            egui::Key::Space,
+        ] {
+            if ui.input(|i| i.key_pressed(key)) {
+                let c = match key {
+                    egui::Key::Enter => '\n',
+                    egui::Key::Space => ' ',
+                    other => other.name().chars().next().unwrap_or('?').to_ascii_lowercase(),
+                };
+                self.dispatch_key(c);
+            }
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for face in &self.faces {
+                if let Value::Object(o) = face {
+                    let o = o.borrow();
+                    let style = o
+                        .get("style")
+                        .map(|v| crate::format::form(v))
+                        .unwrap_or_default();
+                    let text = o
+                        .get("text")
+                        .map(|v| crate::format::form(v))
+                        .unwrap_or_default();
+                    match style.as_str() {
+                        "h1" | "h2" => {
+                            ui.heading(if text.is_empty() { &style } else { &text });
+                        }
+                        "h3" | "h4" => {
+                            ui.label(egui::RichText::new(if text.is_empty() { &style } else { &text }).strong());
+                        }
+                        "button" => {
+                            if ui.button(if text.is_empty() { "button" } else { &text }).clicked() {
+                                if let Some(Value::Block(a)) = o.get("action") {
+                                    let inner = a.borrow().clone();
+                                    let mut ev = self.ev.borrow_mut();
+                                    let _ = crate::eval::eval_series(&mut ev, &inner);
+                                }
+                            }
+                        }
+                        "field" | "area" => {
+                            let mut t = text.clone();
+                            ui.text_edit_singleline(&mut t);
+                        }
+                        "text-list" => {
+                            if let Some(Value::Block(d)) = o.get("data") {
+                                for item in d.borrow().iter() {
+                                    ui.label(crate::format::form(item));
+                                }
+                            }
+                        }
+                        "image" => {
+                            if let Some(Value::Image(img)) = o.get("image") {
+                                let img = img.borrow();
+                                let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                    [img.width as usize, img.height as usize],
+                                    &img.rgba,
+                                );
+                                let tex = ui.ctx().load_texture(
+                                    format!("img-{}-{}", img.width, img.height),
+                                    ci,
+                                    Default::default(),
+                                );
+                                ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                                    tex.id(),
+                                    egui::vec2(img.width as f32, img.height as f32),
+                                )));
+                            }
+                        }
+                        _ => {
+                            ui.label(if text.is_empty() { &style } else { &text });
+                        }
                     }
                 }
             }
-        }
+        });
     }
 }
