@@ -241,8 +241,9 @@ fn n_head(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 fn n_tail(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
     match &a[0] {
-        Value::Block(b) => Ok(Value::block(b.borrow().clone())),
-        _ => Err(Error::new("tail needs a block")),
+        Value::Block(_) => Ok(Value::block(Vec::new())),
+        Value::String(_) => Ok(Value::string("")),
+        _ => Err(Error::new("tail needs a series")),
     }
 }
 fn n_next(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {

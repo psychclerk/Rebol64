@@ -980,15 +980,19 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             let cases = cases.borrow().clone();
             let mut i = 0;
             while i < cases.len() {
+                if matches!(&cases[i], Value::Word(w) if norm(w) == "default") {
+                    if i + 1 < cases.len() {
+                        return eval_raw(ev, &cases[i + 1]);
+                    }
+                    break;
+                }
                 let mut p = i;
                 let c = parse_expr(ev, &cases, &mut p, 0)?;
                 i = p;
                 if i >= cases.len() {
                     break;
                 }
-                let is_default = matches!(&cases[i - 1], Value::Word(w) if w.as_ref() == "default")
-                    && matches!(&c, Value::Word(w) if w.as_ref() == "default");
-                if crate::natives::values_equal(&c, &v) || is_default {
+                if crate::natives::values_equal(&c, &v) {
                     return eval_raw(ev, &cases[i]);
                 }
                 i += 1;
