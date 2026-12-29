@@ -16,7 +16,7 @@ use crate::value::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use tauri::{Emitter, Listener};
+use tauri::{Emitter, Listener, Manager};
 
 thread_local! {
     static EV_PTR: Cell<*mut Eval> = const { Cell::new(std::ptr::null_mut()) };
