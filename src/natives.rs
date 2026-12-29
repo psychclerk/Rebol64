@@ -956,6 +956,33 @@ macro_rules! type_pred {
     };
 }
 
+fn read_stdin_line() -> String {
+    use std::io::BufRead;
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    line.trim_end_matches(['\r', '\n']).to_string()
+}
+
+fn n_ask(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    ev.out.push_str(&form(&a[0]));
+    Ok(Value::string(&read_stdin_line()))
+}
+fn n_request_text(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let _ = &a;
+    ev.out.push_str(">> ");
+    Ok(Value::string(&read_stdin_line()))
+}
+fn n_alert(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    ev.out.push_str(&form(&a[0]));
+    ev.out.push('\n');
+    Ok(Value::None)
+}
+fn n_confirm(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    ev.out.push_str(&form(&a[0]));
+    let r = read_stdin_line().to_lowercase();
+    Ok(Value::Logic(r == "y" || r == "yes"))
+}
+
 fn make_system_object(ev: &Eval) -> Value {
     let mut obj: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     obj.insert(
@@ -1066,6 +1093,7 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "until");
     special!(ev, "loop");
     special!(ev, "repeat");
+    special!(ev, "for");
     special!(ev, "foreach");
     special!(ev, "do");
     special!(ev, "reduce");
@@ -1104,6 +1132,10 @@ pub fn register(ev: &mut Eval) {
         let _ = ev;
         Ok(Value::File(Rc::from(crate::format::form(&a[0]).as_str())))
     });
+    simple!(ev, "ask", None, a1(), n_ask);
+    simple!(ev, "request-text", None, a1(), n_request_text);
+    simple!(ev, "alert", None, a1(), n_alert);
+    simple!(ev, "confirm", None, a1(), n_confirm);
     simple!(ev, "to-url", None, a1(), |ev, a| {
         let _ = ev;
         Ok(Value::Url(Rc::from(crate::format::form(&a[0]).as_str())))
