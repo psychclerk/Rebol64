@@ -93,12 +93,13 @@ fn main() {
     }
 
     let stdin = io::stdin();
+    let mut lock = stdin.lock();
     let mut buf = String::new();
     loop {
         print!(">> ");
         let _ = io::stdout().flush();
         buf.clear();
-        match stdin.lock().read_line(&mut buf) {
+        match lock.read_line(&mut buf) {
             Ok(0) => break,
             Ok(_) => {
                 let t = buf.trim();
@@ -106,10 +107,44 @@ fn main() {
                     break;
                 }
                 if !t.is_empty() {
-                    run_source(t, &mut ev, true);
+                    let mut src = t.to_string();
+                    while !balanced(&src) {
+                        print!("... ");
+                        let _ = io::stdout().flush();
+                        buf.clear();
+                        match lock.read_line(&mut buf) {
+                            Ok(0) => break,
+                            Ok(_) => src.push('\n'),
+                            Err(_) => break,
+                        }
+                        src.push_str(&buf);
+                    }
+                    run_source(&src, &mut ev, true);
                 }
             }
             Err(_) => break,
         }
     }
+}
+
+fn balanced(src: &str) -> bool {
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut prev = '\0';
+    for c in src.chars() {
+        if in_str {
+            if c == '"' && prev != '^' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                '"' => in_str = true,
+                '[' | '(' => depth += 1,
+                ']' | ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        prev = c;
+    }
+    depth <= 0 && !in_str
 }

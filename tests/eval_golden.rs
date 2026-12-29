@@ -258,3 +258,12 @@ fn do_file() {
     assert_eq!(out(&src), "42\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn end_to_end_wordfreq_example() {
+    let src = include_str!("../examples/wordfreq.r");
+    assert_eq!(
+        out(src),
+        "brown 1\ndog 1\nfox 2\njumps 1\nlazy 1\nover 1\nquick 1\nthe 3\n"
+    );
+}
