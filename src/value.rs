@@ -138,6 +138,7 @@ pub enum Value {
     File(Rc<str>),
     Tag(Rc<str>),
     Binary(Rc<RefCell<Vec<u8>>>),
+    Tuple(Rc<Vec<i64>>),
     Function(Rc<Func>),
     Native(Rc<Native>),
     Object(Rc<RefCell<HashMap<String, Value>>>),

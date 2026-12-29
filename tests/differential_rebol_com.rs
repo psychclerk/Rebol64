@@ -114,3 +114,20 @@ fn crash_course_series() {
 fn known_gaps_reported() {
     assert!(err("alert \"x\"").contains("no value") || err("alert \"x\"").contains("unimplemented"));
 }
+
+#[test]
+fn learn_rebol_pdf_snippets() {
+    assert_eq!(out("n: 10 print either n > 20 [\"greater\"] [\"not greater\"]"), "not greater\n");
+    assert_eq!(out("string: copy \"hello\" probe append string \" there\""), "\"hello there\"\n");
+    assert_eq!(
+        out("names: [\"John\" \"Bill\" \"Jane\"] foreach name names [print name]"),
+        "John\nBill\nJane\n"
+    );
+    assert_eq!(
+        out("names: copy [\"Bill\" \"John\"] insert names \"Lee\" append names \"George\" sort names print names"),
+        "Bill George John Lee\n"
+    );
+    assert_eq!(out("probe parse \"a,b;c\" \",;\""), "[\"a\" \"b\" \"c\"]\n");
+    assert_eq!(out("if 1 < 2 [print \"yes\"]"), "yes\n");
+    assert_eq!(out("blk: [1 2 3] print length? blk print first blk print last blk"), "3\n1\n3\n");
+}
