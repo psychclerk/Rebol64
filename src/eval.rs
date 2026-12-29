@@ -216,7 +216,8 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                     return dispatch_special(ev, n.name, vals, pos);
                 }
                 Value::Native(n) => {
-                    if *pos + 1 >= vals.len() {
+                    let required = n.spec.iter().filter(|a| a.refinement.is_none()).count();
+                    if *pos + 1 >= vals.len() && required > 0 {
                         *pos += 1;
                         return Ok(Value::Native(n));
                     }
@@ -226,7 +227,8 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                     return (n.f)(ev, args);
                 }
                 Value::Function(f) => {
-                    if *pos + 1 >= vals.len() {
+                    let required = f.spec.iter().filter(|a| a.refinement.is_none()).count();
+                    if *pos + 1 >= vals.len() && required > 0 {
                         *pos += 1;
                         return Ok(Value::Function(f));
                     }
@@ -1097,6 +1099,17 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
         "unview" => {
             parse_arg(ev, vals, pos)?;
             Ok(Value::Logic(true))
+        }
+        "quote" => {
+            if *pos >= vals.len() {
+                return Err(Error::new("quote needs a value"));
+            }
+            let v = vals[*pos].clone();
+            *pos += 1;
+            Ok(match v {
+                Value::Word(w) => Value::LitWord(w),
+                other => other,
+            })
         }
         "comment" => {
             let _ = raw_block_arg(vals, pos, "comment")?;

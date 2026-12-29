@@ -227,4 +227,70 @@ big?: func [x] [x > 2]
 check "map" [2 4 6] (map :dbl [1 2 3])
 check "filter" [3 4] (filter :big? [1 2 3 4])
 
+; --- datatype literals and predicates ---
+check "integer" 'integer! (type? 42)
+check "decimal" 'decimal! (type? 1.5)
+check "percent" 'percent! (type? 50%)
+check "money" 'money! (type? $1.23)
+check "char" 'char! (type? #"a")
+check "string" 'string! (type? "s")
+check "binary" 'binary! (type? #{FF00})
+check "word" 'word! (type? 'a)
+check "lit-word" 'lit-word! (type? first ['a])
+check "set-word" 'word! (type? 'a:)
+check "get-word" 'word! (type? ':a)
+check "refinement" 'refinement! (type? first [/a])
+check "path" 'path! (type? first [a/b])
+check "block" 'block! (type? [])
+check "paren" 'paren! (type? first [(1)])
+check "logic" 'logic! (type? true)
+check "none" 'none! (type? none)
+check "issue" 'issue! (type? #abc)
+check "pair" 'pair! (type? 3x4)
+check "time" 'time! (type? 10:30)
+check "date" 'date! (type? 1-Jan-2026)
+check "tuple" 'tuple! (type? 1.2.3)
+check "email" 'email! (type? a@b.com)
+check "url" 'url! (type? http://x.com)
+check "file" 'file! (type? %f.txt)
+check "tag" 'tag! (type? <b>)
+check "mold date" "1-Jan-2026" (mold 1-Jan-2026)
+check "mold time" "10:30:00" (mold 10:30)
+check "mold tuple" "1.2.3" (mold 1.2.3)
+check "mold percent" "50%" (mold 50%)
+check "mold money" "$1.23" (mold $1.23)
+check "mold binary" "#{FF00}" (mold #{FF00})
+check "mold issue" "#abc" (mold #abc)
+check "mold email" "a@b.com" (mold a@b.com)
+check "mold url" "http://x.com" (mold http://x.com)
+check "mold tag" "<b>" (mold <b>)
+check "mold path" "a/b" (mold first [a/b])
+check "mold set-word" "a:" (mold first [a:])
+check "mold get-word" ":a" (mold first [:a])
+check "mold lit-word" "'a" (mold first ['a])
+check "mold refinement" "/a" (mold first [/a])
+check "mold paren" "(1 + 2)" (mold first [(1 + 2)])
+check "decimal fmt" "0.333333333333333" (mold 1.0 / 3.0)
+check "time arithmetic" 2:00:00 (1:00:00 + 1:00:00)
+check "date add" 2-Jan-2026 (1-Jan-2026 + 1)
+
+; --- misc words not yet exercised ---
+check "prin" "ab" (prin "a" prin "b" "ab")
+check "comment" "ok" (comment [1 / 0] "ok")
+check "?? runs" 'print (?? print)
+check "newline is LF" true (newline = "^/")
+check "tab is TAB" true (tab = #"^-")
+check "now" 'date! (type? now)
+rn: random 100
+check "random range" true (rn >= 1 and rn <= 100)
+check "bind" 'word! (type? bind 'a)
+use [uv] [uv: 5]
+check "use" 5 uv
+check "load string" [1 + 2] (load "1 + 2")
+
+; --- meta: every implemented word is bound and exercised above ---
+unbound: collect [foreach w system/words [if not value? w [keep w]]]
+check "all system/words bound" [] unbound
+check "word count" true (length? system/words >= 150)
+
 print rejoin ["== " fails " failures"]

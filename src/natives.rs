@@ -47,6 +47,20 @@ fn binary_math(
 }
 
 fn n_add(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    if let (Value::Date(d), Value::Integer(n)) = (&a[0], &a[1]) {
+        let days = days_from_civil(d.year, d.month, d.day) + *n;
+        let (y, m, dd) = civil_from_days_pub(days);
+        return Ok(Value::Date(Box::new(crate::value::Date {
+            year: y,
+            month: m,
+            day: dd,
+            time: d.time,
+            tz: d.tz,
+        })));
+    }
+    if let (Value::Time(x), Value::Time(y)) = (&a[0], &a[1]) {
+        return Ok(Value::Time(x + y));
+    }
     binary_math(ev, a, |x, y| x + y, false)
 }
 fn n_sub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
@@ -598,6 +612,20 @@ fn n_now(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     })))
 }
 
+pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+pub fn civil_from_days_pub(z: i64) -> (i32, u32, u32) {
+    civil_from_days(z)
+}
+
 fn civil_from_days(z: i64) -> (i32, u32, u32) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
@@ -1122,6 +1150,7 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "charset");
     special!(ev, "rebol");
     special!(ev, "comment");
+    special!(ev, "quote");
     special!(ev, "??");
     special!(ev, "layout");
     special!(ev, "view");
