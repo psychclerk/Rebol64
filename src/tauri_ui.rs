@@ -204,14 +204,11 @@ pub fn run_app(ev: &mut Eval, pane: &Value, title: String) -> Res<Value> {
     let result = tauri::Builder::default()
         .setup(move |app| {
             APP.with(|h| *h.borrow_mut() = Some(app.handle().clone()));
-            let win = tauri::WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title(title)
-            .inner_size(720.0, 520.0)
-            .build()?;
+            let win = app
+                .get_webview_window("main")
+                .ok_or("main window missing")?;
+            let _ = win.set_title(&title);
+            let _ = win.set_size(tauri::LogicalSize::new(720.0, 520.0));
             win.listen("rebol-action", |ev| {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
                     let face = v["face"].as_u64().unwrap_or(0) as usize;
