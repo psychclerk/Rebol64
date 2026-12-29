@@ -356,10 +356,17 @@ pub fn register_extended(ev: &mut Eval) {
     reg!(ev, "offset?", a2(), |_ev, _a| Ok(Value::Integer(0)));
     reg!(ev, "fourth", a1(), |ev, a| crate::natives::n_pick_pub(ev, vec![a[0].clone(), Value::Integer(4)]));
     reg!(ev, "fifth", a1(), |ev, a| crate::natives::n_pick_pub(ev, vec![a[0].clone(), Value::Integer(5)]));
-    reg!(ev, "suffix?", a2(), |_ev, a| match (&a[0], &a[1]) {
-        (Value::String(s), Value::String(t)) => Ok(Value::Logic(s.borrow().ends_with(t.borrow().as_str()))),
-        (Value::File(f), Value::String(t)) => Ok(Value::Logic(f.ends_with(t.borrow().as_str()))),
-        _ => Ok(Value::Logic(false)),
+    reg!(ev, "suffix?", a1(), |_ev, a| {
+        let p = match &a[0] {
+            Value::File(f) => f.to_string(),
+            Value::String(s) => s.borrow().clone(),
+            _ => return Err(Error::new("suffix? needs a file! or string!")),
+        };
+        let name = p.rsplit('/').next().unwrap_or("");
+        match name.rfind('.') {
+            Some(i) if i > 0 => Ok(Value::string(&name[i..])),
+            _ => Ok(Value::None),
+        }
     });
 
     reg!(ev, "extract", a2(), |_ev, a| match (&a[0], &a[1]) {
@@ -468,6 +475,7 @@ pub fn register_extended(ev: &mut Eval) {
     });
     pred!(ev, "any-block?", Value::Block(_) | Value::Paren(_));
     pred!(ev, "bitset?", Value::Charset(_));
+    pred!(ev, "image?", Value::Image(_));
     pred!(ev, "map?", Value::Function(_) | Value::Native(_));
     pred!(ev, "unset?", Value::Unset);
     reg!(ev, "clean-path", a1(), |_ev, a| match &a[0] {
@@ -499,10 +507,44 @@ pub fn register_extended(ev: &mut Eval) {
         other => Ok(other.clone()),
     });
 
+    ev.global.insert("svv".to_string(), crate::view::make_svv());
+    let colors: [(&str, i64, i64, i64); 24] = [
+        ("black", 0, 0, 0),
+        ("white", 255, 255, 255),
+        ("red", 255, 0, 0),
+        ("green", 0, 128, 0),
+        ("lime", 0, 255, 0),
+        ("blue", 0, 0, 255),
+        ("yellow", 255, 255, 0),
+        ("cyan", 0, 255, 255),
+        ("magenta", 255, 0, 255),
+        ("gray", 128, 128, 128),
+        ("silver", 192, 192, 192),
+        ("maroon", 128, 0, 0),
+        ("olive", 128, 128, 0),
+        ("purple", 128, 0, 128),
+        ("teal", 0, 128, 128),
+        ("navy", 0, 0, 128),
+        ("aqua", 0, 255, 255),
+        ("fuchsia", 255, 0, 255),
+        ("orange", 255, 165, 0),
+        ("brown", 165, 42, 42),
+        ("pink", 255, 192, 203),
+        ("gold", 255, 215, 0),
+        ("ivory", 255, 255, 240),
+        ("violet", 238, 130, 238),
+    ];
+    for (name, r, g, b) in colors {
+        ev.global.insert(
+            name.to_string(),
+            Value::Tuple(Rc::new(vec![r, g, b])),
+        );
+    }
+
     for name in [
         "browse", "call", "wait", "request-file", "request-download", "request-pass",
         "request-list", "load-image", "to-image", "draw", "face", "area", "field", "button",
-        "show", "hide", "feel", "engage", "stylize", "image?", "close",
+        "feel", "engage", "stylize", "close",
         "do-safe", "crypt", "checksum", "compress", "decompress", "access?", "cause-error",
         "catch-quiet", "case-insensitive?", "append-only", "parse-rules", "quasi", "reflect",
         "port!", "handle!", "library!",

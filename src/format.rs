@@ -48,12 +48,18 @@ pub fn mold(v: &Value) -> String {
                 .collect();
             format!("charset {:?}", chars)
         }
+        Value::Image(img) => {
+            let img = img.borrow();
+            let hex: String = img.rgba.iter().map(|b| format!("{b:02X}")).collect();
+            format!("make image! [{}x{} #{{{}}}]", img.width, img.height, hex)
+        }
     }
 }
 
 fn spec_mold(spec: &[crate::value::ArgSpec]) -> String {
     spec.iter()
         .map(|a| mold(&match a.mode {
+            crate::value::ArgMode::Flag => Value::Refinement(a.name.clone()),
             crate::value::ArgMode::Lit => Value::LitWord(a.name.clone()),
             crate::value::ArgMode::Get => Value::GetWord(a.name.clone()),
             crate::value::ArgMode::Eval => Value::Word(a.name.clone()),
@@ -83,6 +89,10 @@ pub fn form(v: &Value) -> String {
             .map(form)
             .collect::<Vec<_>>()
             .join(" "),
+        Value::Image(img) => {
+            let img = img.borrow();
+            format!("{}x{}", img.width, img.height)
+        }
         other => mold(other),
     }
 }

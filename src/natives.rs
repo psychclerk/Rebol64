@@ -179,6 +179,13 @@ fn n_probe(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_mold(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let only = matches!(a.get(1), Some(Value::Logic(true)));
+    if only {
+        if let Value::Block(b) = &a[0] {
+            let inner: Vec<String> = b.borrow().iter().map(mold).collect();
+            return Ok(Value::string(&inner.join(" ")));
+        }
+    }
     Ok(Value::string(&mold(&a[0])))
 }
 fn n_form(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
@@ -291,11 +298,12 @@ fn n_skip(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_append(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let only = matches!(a.get(2), Some(Value::Logic(true)));
     match &a[0] {
         Value::Block(b) => {
             let mut b = b.borrow_mut();
             match &a[1] {
-                Value::Block(vals) => b.extend(vals.borrow().iter().cloned()),
+                Value::Block(vals) if !only => b.extend(vals.borrow().iter().cloned()),
                 other => b.push(other.clone()),
             }
             Ok(a[0].clone())
@@ -319,17 +327,23 @@ fn n_append(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_insert(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let only = matches!(a.get(3), Some(Value::Logic(true)));
+    let dup = a.get(4).and_then(|v| if let Value::Integer(i) = v { Some(*i) } else { None }).unwrap_or(1);
+    let part = a.get(2).and_then(|v| if let Value::Integer(i) = v { Some(*i as usize) } else { None });
     match &a[0] {
         Value::Block(b) => {
             let mut b = b.borrow_mut();
-            match &a[1] {
-                Value::Block(vals) => {
-                    let vals = vals.borrow().clone();
-                    let mut tail = b.split_off(0);
-                    b.extend(vals);
-                    b.append(&mut tail);
-                }
-                other => b.insert(0, other.clone()),
+            let mut vals: Vec<Value> = match &a[1] {
+                Value::Block(vals) if !only => vals.borrow().clone(),
+                other => vec![other.clone()],
+            };
+            if let Some(n) = part {
+                vals.truncate(n);
+            }
+            for _ in 0..dup.max(1) {
+                let tail = b.split_off(0);
+                b.extend(vals.iter().cloned());
+                b.extend(tail);
             }
             Ok(a[0].clone())
         }
@@ -344,18 +358,23 @@ fn n_insert(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_remove(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let part = a.get(1).and_then(|v| if let Value::Integer(i) = v { Some(*i as usize) } else { None }).unwrap_or(1);
     match &a[0] {
         Value::Block(b) => {
             let mut b = b.borrow_mut();
-            if !b.is_empty() {
-                b.remove(0);
+            for _ in 0..part {
+                if !b.is_empty() {
+                    b.remove(0);
+                }
             }
             Ok(a[0].clone())
         }
         Value::String(s) => {
             let mut s = s.borrow_mut();
-            if !s.is_empty() {
-                s.remove(0);
+            for _ in 0..part {
+                if !s.is_empty() {
+                    s.remove(0);
+                }
             }
             Ok(a[0].clone())
         }
@@ -378,9 +397,24 @@ fn n_clear(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_copy(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let part = a.get(1).and_then(|v| if let Value::Integer(i) = v { Some(*i as usize) } else { None });
     match &a[0] {
-        Value::Block(b) => Ok(Value::block(b.borrow().clone())),
-        Value::String(s) => Ok(Value::string(&s.borrow())),
+        Value::Block(b) => {
+            let items = b.borrow().clone();
+            let items = match part {
+                Some(n) => items.into_iter().take(n).collect(),
+                None => items,
+            };
+            Ok(Value::block(items))
+        }
+        Value::String(s) => {
+            let t = s.borrow().clone();
+            let t = match part {
+                Some(n) => t.chars().take(n).collect(),
+                None => t,
+            };
+            Ok(Value::string(&t))
+        }
         Value::Binary(b) => Ok(Value::Binary(Rc::new(RefCell::new(b.borrow().clone())))),
         other => Ok(other.clone()),
     }
@@ -411,23 +445,40 @@ fn n_reverse(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_find(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let case = matches!(a.get(3), Some(Value::Logic(true)));
+    let tail = matches!(a.get(6), Some(Value::Logic(true)));
+    let last = matches!(a.get(7), Some(Value::Logic(true)));
     match &a[0] {
         Value::Block(b) => {
             let b = b.borrow();
+            let mut found = None;
             for (i, v) in b.iter().enumerate() {
-                if values_equal(v, &a[1]) {
-                    return Ok(Value::Integer(i as i64 + 1));
+                let eq = if case { v == &a[1] } else { values_equal(v, &a[1]) };
+                if eq {
+                    found = Some(i as i64 + 1);
+                    if !last {
+                        break;
+                    }
                 }
             }
-            Ok(Value::None)
+            Ok(found.map(Value::Integer).unwrap_or(Value::None))
         }
         Value::String(s) => {
             let s = s.borrow();
             let needle = form(&a[1]);
-            if let Some(pos) = s.find(&needle) {
-                return Ok(Value::Integer(s[..pos].chars().count() as i64 + 1));
+            let hay = if case { s.clone() } else { s.to_lowercase() };
+            let needle = if case { needle } else { needle.to_lowercase() };
+            let pos = if last { hay.rfind(&needle) } else { hay.find(&needle) };
+            match pos {
+                Some(p) => {
+                    let mut idx = s[..p].chars().count() as i64 + 1;
+                    if tail {
+                        idx += needle.chars().count() as i64;
+                    }
+                    Ok(Value::Integer(idx))
+                }
+                None => Ok(Value::None),
             }
-            Ok(Value::None)
         }
         _ => Err(Error::new("find needs a series")),
     }
@@ -437,10 +488,12 @@ fn n_select(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     match &a[0] {
         Value::Block(b) => {
             let b = b.borrow();
-            for i in 0..b.len() {
+            let mut i = 0;
+            while i + 1 < b.len() {
                 if values_equal(&b[i], &a[1]) {
-                    return Ok(b.get(i + 1).cloned().unwrap_or(Value::None));
+                    return Ok(b[i + 1].clone());
                 }
+                i += 2;
             }
             Ok(Value::None)
         }
@@ -449,15 +502,21 @@ fn n_select(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_sort(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
-    let rev = matches!(a.get(1), Some(Value::Logic(true)));
+    let case = matches!(a.get(1), Some(Value::Logic(true)));
+    let rev = matches!(a.get(6), Some(Value::Logic(true)));
+    let part = a.get(5).and_then(|v| if let Value::Integer(i) = v { Some(*i as usize) } else { None });
     match &a[0] {
         Value::Block(b) => {
             let mut b = b.borrow_mut();
-            b.sort_by(|x, y| {
+            let n = part.unwrap_or(b.len());
+            let nn = n.min(b.len());
+            let mut head: Vec<Value> = b.drain(..nn).collect();
+            head.sort_by(|x, y| {
                 let ord = if is_num(x) && is_num(y) {
                     num(x).unwrap().partial_cmp(&num(y).unwrap()).unwrap()
                 } else {
-                    mold(x).cmp(&mold(y))
+                    let (mx, my) = (mold(x), mold(y));
+                    if case { mx.cmp(&my) } else { mx.to_lowercase().cmp(&my.to_lowercase()) }
                 };
                 if rev {
                     ord.reverse()
@@ -465,6 +524,9 @@ fn n_sort(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
                     ord
                 }
             });
+            let mut rest: Vec<Value> = b.drain(..).collect();
+            b.extend(head);
+            b.append(&mut rest);
             Ok(a[0].clone())
         }
         _ => Err(Error::new("sort needs a block")),
@@ -513,6 +575,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Object(_) => "object!",
         Value::Error(_) => "error!",
         Value::Charset(_) => "charset!",
+        Value::Image(_) => "image!",
     }
 }
 
@@ -570,6 +633,7 @@ fn n_in(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_random(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let only = matches!(a.get(3), Some(Value::Logic(true)));
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -588,13 +652,27 @@ fn n_random(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
             if b.is_empty() {
                 return Ok(Value::None);
             }
-            Ok(b[(nanos as usize) % b.len()].clone())
+            if only {
+                return Ok(b[(nanos as usize) % b.len()].clone());
+            }
+            let mut nb = b.clone();
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            nanos.hash(&mut h);
+            let mut x = h.finish();
+            for i in (1..nb.len()).rev() {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let j = (x as usize) % (i + 1);
+                nb.swap(i, j);
+            }
+            Ok(Value::Block(Rc::new(RefCell::new(nb))))
         }
         _ => Err(Error::new("random needs an integer or block")),
     }
 }
 fn n_now(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
-    let _ = (ev, a);
+    let _ = ev;
     use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -603,13 +681,45 @@ fn n_now(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let days = secs.div_euclid(86400);
     let tod = secs.rem_euclid(86400) as f64;
     let (y, m, d) = civil_from_days(days);
-    Ok(Value::Date(Box::new(crate::value::Date {
+    let date = Value::Date(Box::new(crate::value::Date {
         year: y,
         month: m,
         day: d,
         time: Some(tod),
         tz: Some(0),
-    })))
+    }));
+    if matches!(a.get(0), Some(Value::Logic(true))) {
+        return Ok(Value::Integer(y as i64));
+    }
+    if matches!(a.get(1), Some(Value::Logic(true))) {
+        return Ok(Value::Integer(m as i64));
+    }
+    if matches!(a.get(2), Some(Value::Logic(true))) {
+        return Ok(Value::Integer(d as i64));
+    }
+    if matches!(a.get(3), Some(Value::Logic(true))) {
+        return Ok(Value::Time(tod));
+    }
+    if matches!(a.get(4), Some(Value::Logic(true))) {
+        return Ok(Value::Integer(0));
+    }
+    if matches!(a.get(5), Some(Value::Logic(true))) {
+        return Ok(Value::Date(Box::new(crate::value::Date {
+            year: y,
+            month: m,
+            day: d,
+            time: None,
+            tz: Some(0),
+        })));
+    }
+    if matches!(a.get(6), Some(Value::Logic(true))) {
+        let wd = (days + 4).rem_euclid(7) + 1;
+        return Ok(Value::Integer(wd));
+    }
+    if matches!(a.get(7), Some(Value::Logic(true))) {
+        return Ok(Value::Integer(days_from_civil(y, 1, 1) - days_from_civil(y, m, d) + 1 + days_from_civil(y, m, d) - days_from_civil(y, 1, 1) + days - days_from_civil(y, 1, 1) + 1));
+    }
+    Ok(date)
 }
 
 pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
@@ -687,8 +797,15 @@ fn op(name: &str, prec: u8) -> Option<u8> {
 }
 
 fn n_repend(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let only = matches!(a.get(2), Some(Value::Logic(true)));
+    if only {
+        if let Value::Block(b) = &a[0] {
+            b.borrow_mut().push(a[1].clone());
+            return Ok(a[0].clone());
+        }
+    }
     n_append(ev, a.clone())?;
-    Ok(a[1].clone())
+    Ok(a[0].clone())
 }
 fn n_join(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
@@ -696,49 +813,103 @@ fn n_join(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 }
 fn n_trim(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let flag = |i: usize, name: &str| preset_has(&a, i, name);
+    let head = flag(1, "head");
+    let tail = flag(2, "tail");
+    let lines = flag(4, "lines");
+    let all = flag(5, "all");
+    let with = match a.get(6) {
+        Some(Value::String(_)) | Some(Value::Char(_)) => a.get(6).cloned(),
+        _ => None,
+    };
     match &a[0] {
-        Value::String(s) => Ok(Value::string(s.borrow().trim())),
+        Value::String(s) => {
+            let t = s.borrow().clone();
+            let r = if let Some(w) = &with {
+                let chars: Vec<char> = form(w).chars().collect();
+                t.chars().filter(|c| !chars.contains(c)).collect::<String>()
+            } else if all {
+                t.chars().filter(|c| !c.is_whitespace()).collect::<String>()
+            } else if lines {
+                t.split('\n').map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+            } else if head && tail {
+                t.trim().to_string()
+            } else if head {
+                t.trim_start().to_string()
+            } else if tail {
+                t.trim_end().to_string()
+            } else {
+                t.trim().to_string()
+            };
+            Ok(Value::string(&r))
+        }
         _ => Err(Error::new("trim needs a string")),
     }
 }
+
+fn preset_has(a: &[Value], i: usize, name: &str) -> bool {
+    let _ = name;
+    matches!(a.get(i), Some(Value::Logic(true)))
+}
 fn n_replace(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
+    let all = matches!(a.get(3), Some(Value::Logic(true)));
     match &a[0] {
         Value::String(s) => {
             let needle = form(&a[1]);
             let repl = form(&a[2]);
             let mut s = s.borrow_mut();
-            if let Some(pos) = s.find(&needle) {
+            if needle.is_empty() {
+                return Ok(a[0].clone());
+            }
+            if all {
+                *s = s.replace(&needle, &repl);
+            } else if let Some(pos) = s.find(&needle) {
                 s.replace_range(pos..pos + needle.len(), &repl);
             }
             Ok(a[0].clone())
         }
         Value::Block(b) => {
             let mut b = b.borrow_mut();
-            for i in 0..b.len() {
+            let mut i = 0;
+            while i < b.len() {
                 if values_equal(&b[i], &a[1]) {
                     b[i] = a[2].clone();
-                    break;
+                    if !all {
+                        break;
+                    }
                 }
+                i += 1;
             }
             Ok(a[0].clone())
         }
         _ => Err(Error::new("replace needs a series")),
     }
 }
-fn n_uppercase(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+fn n_case(ev: &mut Eval, a: Vec<Value>, up: bool) -> Res<Value> {
     let _ = ev;
+    let part = a.get(1).and_then(|v| if let Value::Integer(i) = v { Some(*i as usize) } else { None });
     match &a[0] {
-        Value::String(s) => Ok(Value::string(&s.borrow().to_uppercase())),
-        _ => Err(Error::new("uppercase needs a string")),
+        Value::String(s) => {
+            let t = s.borrow().clone();
+            let r: String = match part {
+                Some(n) => {
+                    let head: String = t.chars().take(n).map(|c| if up { c.to_uppercase().next().unwrap_or(c) } else { c.to_lowercase().next().unwrap_or(c) }).collect();
+                    head + &t.chars().skip(n).collect::<String>()
+                }
+                None => if up { t.to_uppercase() } else { t.to_lowercase() },
+            };
+            Ok(Value::string(&r))
+        }
+        Value::Char(c) => Ok(Value::Char(if up { c.to_uppercase().next().unwrap_or(*c) } else { c.to_lowercase().next().unwrap_or(*c) })),
+        _ => Err(Error::new("case needs a string")),
     }
 }
+fn n_uppercase(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_case(ev, a, true)
+}
 fn n_lowercase(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
-    let _ = ev;
-    match &a[0] {
-        Value::String(s) => Ok(Value::string(&s.borrow().to_lowercase())),
-        _ => Err(Error::new("lowercase needs a string")),
-    }
+    n_case(ev, a, false)
 }
 fn n_load(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
@@ -875,7 +1046,25 @@ fn n_sqrt(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
 fn n_round(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
     let x = num(&a[0])?;
-    Ok(Value::Integer(x.round() as i64))
+    let r = if let Some(Value::Integer(_)) = a.get(7) {
+        let scale = num(a.get(7).unwrap())?;
+        (x / scale).round() * scale
+    } else if matches!(a.get(1), Some(Value::Logic(true))) {
+        (x / 2.0).round() * 2.0
+    } else if matches!(a.get(2), Some(Value::Logic(true))) || matches!(a.get(3), Some(Value::Logic(true))) {
+        x.trunc()
+    } else if matches!(a.get(4), Some(Value::Logic(true))) {
+        x.floor()
+    } else if matches!(a.get(5), Some(Value::Logic(true))) || matches!(a.get(6), Some(Value::Logic(true))) {
+        x.ceil()
+    } else {
+        x.round()
+    };
+    if matches!(a.get(7), Some(Value::Decimal(_))) {
+        Ok(Value::Decimal(r))
+    } else {
+        Ok(Value::Integer(r as i64))
+    }
 }
 fn n_zero_q(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     let _ = ev;
@@ -945,12 +1134,30 @@ fn n_unique(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     }
 }
 fn n_change(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let part = a.get(2).and_then(|v| if let Value::Integer(i) = v { Some(*i as usize) } else { None }).unwrap_or(1);
+    let only = matches!(a.get(3), Some(Value::Logic(true)));
+    let dup = a.get(4).and_then(|v| if let Value::Integer(i) = v { Some(*i) } else { None }).unwrap_or(1);
     let _ = ev;
     match &a[0] {
         Value::Block(b) => {
             let mut b = b.borrow_mut();
-            if !b.is_empty() {
-                b[0] = a[1].clone();
+            let vals: Vec<Value> = match &a[1] {
+                Value::Block(v) if !only => v.borrow().clone(),
+                other => vec![other.clone()],
+            };
+            let vals: Vec<Value> = vals.into_iter().take(part.max(1)).collect();
+            let n = part.min(b.len());
+            for (k, v) in vals.iter().enumerate() {
+                if k < n {
+                    b[k] = v.clone();
+                } else {
+                    b.insert(k, v.clone());
+                }
+            }
+            for _ in 0..dup.saturating_sub(1) {
+                for v in &vals {
+                    b.insert(0, v.clone());
+                }
             }
             Ok(a[0].clone())
         }
@@ -1096,7 +1303,12 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "print", None, a1(), n_print);
     simple!(ev, "prin", None, a1(), n_prin);
     simple!(ev, "probe", None, a1(), n_probe);
-    simple!(ev, "mold", None, a1(), n_mold);
+    simple!(ev, "set-face", None, a2(), |ev, a| crate::view::set_face(ev, &a[0], &a[1]));
+    simple!(ev, "focus", None, a1(), |ev, a| crate::view::focus(ev, &a[0]));
+    simple!(ev, "center-face", None, a1(), |ev, a| crate::view::center_face(ev, &a[0]));
+    simple!(ev, "show", None, a1(), |ev, a| crate::view::show_hide(ev, &a[0], true));
+    simple!(ev, "hide", None, a1(), |ev, a| crate::view::show_hide(ev, &a[0], false));
+    simple!(ev, "mold", None, vec![ArgSpec::eval("value"), ArgSpec::refined("only", "only", ArgMode::Flag), ArgSpec::refined("all", "all", ArgMode::Flag), ArgSpec::refined("flat", "flat", ArgMode::Flag)], n_mold);
     simple!(ev, "form", None, a1(), n_form);
     simple!(ev, "type?", None, a1(), n_type);
     simple!(ev, "value?", None, vec![ArgSpec::lit("word")], n_value_q);
@@ -1104,8 +1316,8 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "get", None, a1(), n_get);
     simple!(ev, "set", None, vec![ArgSpec::lit("word"), ArgSpec::eval("value")], n_set);
     simple!(ev, "in", None, vec![ArgSpec::eval("object"), ArgSpec::lit("word")], n_in);
-    simple!(ev, "random", None, a1(), n_random);
-    simple!(ev, "now", None, Vec::new(), n_now);
+    simple!(ev, "random", None, vec![ArgSpec::eval("value"), ArgSpec::refined("seed", "seed", ArgMode::Eval), ArgSpec::refined("secure", "secure", ArgMode::Flag), ArgSpec::refined("only", "only", ArgMode::Flag)], n_random);
+    simple!(ev, "now", None, vec![ArgSpec::refined("year", "year", ArgMode::Flag), ArgSpec::refined("month", "month", ArgMode::Flag), ArgSpec::refined("day", "day", ArgMode::Flag), ArgSpec::refined("time", "time", ArgMode::Flag), ArgSpec::refined("zone", "zone", ArgMode::Flag), ArgSpec::refined("date", "date", ArgMode::Flag), ArgSpec::refined("weekday", "weekday", ArgMode::Flag), ArgSpec::refined("yearday", "yearday", ArgMode::Flag), ArgSpec::refined("precise", "precise", ArgMode::Flag)], n_now);
 
     simple!(ev, "length?", None, a1(), n_length);
     simple!(ev, "pick", None, vec![ArgSpec::eval("series"), ArgSpec::eval("index")], n_pick);
@@ -1117,14 +1329,14 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "tail", None, a1(), n_tail);
     simple!(ev, "next", None, a1(), n_next);
     simple!(ev, "skip", None, vec![ArgSpec::eval("series"), ArgSpec::eval("offset")], n_skip);
-    simple!(ev, "append", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_append);
-    simple!(ev, "insert", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_insert);
-    simple!(ev, "remove", None, a1(), n_remove);
+    simple!(ev, "append", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value"), ArgSpec::refined("only", "only", ArgMode::Flag)], n_append);
+    simple!(ev, "insert", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value"), ArgSpec::refined("part", "part", ArgMode::Eval), ArgSpec::refined("only", "only", ArgMode::Flag), ArgSpec::refined("dup", "dup", ArgMode::Eval)], n_insert);
+    simple!(ev, "remove", None, vec![ArgSpec::eval("series"), ArgSpec::refined("part", "part", ArgMode::Eval)], n_remove);
     simple!(ev, "clear", None, a1(), n_clear);
-    simple!(ev, "copy", None, a1(), n_copy);
+    simple!(ev, "copy", None, vec![ArgSpec::eval("value"), ArgSpec::refined("part", "part", ArgMode::Eval), ArgSpec::refined("deep", "deep", ArgMode::Flag)], n_copy);
     simple!(ev, "part", None, vec![ArgSpec::eval("series"), ArgSpec::eval("length")], n_part);
     simple!(ev, "reverse", None, a1(), n_reverse);
-    simple!(ev, "find", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_find);
+    simple!(ev, "find", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value"), ArgSpec::refined("part", "part", ArgMode::Eval), ArgSpec::refined("case", "case", ArgMode::Flag), ArgSpec::refined("any", "any", ArgMode::Flag), ArgSpec::refined("with", "with", ArgMode::Eval), ArgSpec::refined("skip", "skip", ArgMode::Eval), ArgSpec::refined("tail", "tail", ArgMode::Flag), ArgSpec::refined("last", "last", ArgMode::Flag), ArgSpec::refined("reverse", "reverse", ArgMode::Flag)], n_find);
     simple!(ev, "select", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_select);
 
     special!(ev, "if");
@@ -1145,13 +1357,21 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "reduce");
     special!(ev, "compose");
     special!(ev, "break");
+    special!(ev, "default");
+    special!(ev, "++");
+    special!(ev, "--");
+    special!(ev, "q");
+    special!(ev, "map-each");
     special!(ev, "return");
     special!(ev, "throw");
     special!(ev, "catch");
     special!(ev, "try");
     special!(ev, "func");
+    special!(ev, "funct");
     special!(ev, "function");
     special!(ev, "does");
+    special!(ev, "has");
+    special!(ev, "any");
     special!(ev, "make");
     special!(ev, "object");
     special!(ev, "use");
@@ -1205,12 +1425,12 @@ pub fn register(ev: &mut Eval) {
         Ok(Value::Url(Rc::from(crate::format::form(&a[0]).as_str())))
     });
 
-    simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
+    simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value"), ArgSpec::refined("only", "only", ArgMode::Flag)], n_repend);
     simple!(ev, "join", None, a2(), n_join);
-    simple!(ev, "trim", None, a1(), n_trim);
-    simple!(ev, "replace", None, vec![ArgSpec::eval("series"), ArgSpec::eval("find"), ArgSpec::eval("replace")], n_replace);
-    simple!(ev, "uppercase", None, a1(), n_uppercase);
-    simple!(ev, "lowercase", None, a1(), n_lowercase);
+    simple!(ev, "trim", None, vec![ArgSpec::eval("series"), ArgSpec::refined("head", "head", ArgMode::Flag), ArgSpec::refined("tail", "tail", ArgMode::Flag), ArgSpec::refined("auto", "auto", ArgMode::Flag), ArgSpec::refined("lines", "lines", ArgMode::Flag), ArgSpec::refined("all", "all", ArgMode::Flag), ArgSpec::refined("with", "with", ArgMode::Eval)], n_trim);
+    simple!(ev, "replace", None, vec![ArgSpec::eval("series"), ArgSpec::eval("find"), ArgSpec::eval("replace"), ArgSpec::refined("all", "all", ArgMode::Flag)], n_replace);
+    simple!(ev, "uppercase", None, vec![ArgSpec::eval("string"), ArgSpec::refined("part", "part", ArgMode::Eval)], n_uppercase);
+    simple!(ev, "lowercase", None, vec![ArgSpec::eval("string"), ArgSpec::refined("part", "part", ArgMode::Eval)], n_lowercase);
     simple!(ev, "load", None, a1(), n_load);
     simple!(ev, "attempt", None, a1(), n_attempt);
     simple!(ev, "disarm", None, a1(), n_disarm);
@@ -1219,14 +1439,14 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "values-of", None, a1(), n_values_of);
     simple!(ev, "body-of", None, a1(), n_body_of);
     simple!(ev, "bind", None, a1(), n_bind);
-    simple!(ev, "read", None, vec![ArgSpec::eval("file"), ArgSpec::refined("data", "binary", ArgMode::Eval)], n_read);
+    simple!(ev, "read", None, vec![ArgSpec::eval("file"), ArgSpec::refined("data", "binary", ArgMode::Flag)], n_read);
     simple!(ev, "write", None, vec![ArgSpec::eval("file"), ArgSpec::eval("data")], n_write);
     simple!(ev, "save", None, vec![ArgSpec::eval("file"), ArgSpec::eval("data")], n_write);
     simple!(ev, "to-string", None, a1(), n_form);
     simple!(ev, "exists?", None, a1(), n_exists);
     simple!(ev, "delete", None, a1(), n_delete);
     simple!(ev, "sqrt", None, a1(), n_sqrt);
-    simple!(ev, "round", None, a1(), n_round);
+    simple!(ev, "round", None, vec![ArgSpec::eval("n"), ArgSpec::refined("even", "even", ArgMode::Flag), ArgSpec::refined("down", "down", ArgMode::Flag), ArgSpec::refined("half-down", "half-down", ArgMode::Flag), ArgSpec::refined("floor", "floor", ArgMode::Flag), ArgSpec::refined("ceiling", "ceiling", ArgMode::Flag), ArgSpec::refined("half-ceiling", "half-ceiling", ArgMode::Flag), ArgSpec::refined("to", "to", ArgMode::Eval)], n_round);
     simple!(ev, "zero?", None, a1(), n_zero_q);
     simple!(ev, "positive?", None, a1(), n_positive_q);
     simple!(ev, "negative?", None, a1(), n_negative_q);
@@ -1234,7 +1454,7 @@ pub fn register(ev: &mut Eval) {
     simple!(ev, "odd?", None, a1(), n_odd_q);
     simple!(ev, "split", None, vec![ArgSpec::eval("series"), ArgSpec::eval("delimiter")], n_split);
     simple!(ev, "unique", None, a1(), n_unique);
-    simple!(ev, "change", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_change);
+    simple!(ev, "change", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value"), ArgSpec::refined("part", "part", ArgMode::Eval), ArgSpec::refined("only", "only", ArgMode::Flag), ArgSpec::refined("dup", "dup", ArgMode::Eval)], n_change);
     simple!(ev, "at", None, vec![ArgSpec::eval("series"), ArgSpec::eval("offset")], n_at);
     simple!(ev, "to-integer", None, a1(), n_to_integer);
     simple!(ev, "to-decimal", None, a1(), n_to_decimal);
@@ -1250,7 +1470,7 @@ pub fn register(ev: &mut Eval) {
     type_pred!(ev, "object?", Value::Object(_));
     type_pred!(ev, "char?", Value::Char(_));
     type_pred!(ev, "series?", Value::Block(_) | Value::String(_) | Value::Binary(_));
-    simple!(ev, "sort", None, vec![ArgSpec::eval("series"), ArgSpec::refined("rev", "reverse", ArgMode::Eval)], n_sort);
+    simple!(ev, "sort", None, vec![ArgSpec::eval("series"), ArgSpec::refined("case", "case", ArgMode::Flag), ArgSpec::refined("skip", "skip", ArgMode::Eval), ArgSpec::refined("compare", "compare", ArgMode::Eval), ArgSpec::refined("part", "part", ArgMode::Eval), ArgSpec::refined("all", "all", ArgMode::Flag), ArgSpec::refined("reverse", "reverse", ArgMode::Flag)], n_sort);
 
     for name in ["digit", "letter", "alpha", "alphanum", "whitespace", "space", "upper", "lower", "hex"] {
         if let Some(r) = crate::parse::predefined_charset(name) {
@@ -1263,4 +1483,66 @@ pub fn register(ev: &mut Eval) {
 
     let system = make_system_object(ev);
     ev.global.insert("system".to_string(), system);
+}
+
+pub fn max_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_max(ev, a)
+}
+pub fn min_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_min(ev, a)
+}
+pub fn not_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_not(ev, a)
+}
+pub fn xor_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_xor(ev, a)
+}
+pub fn and_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    Ok(Value::Logic(crate::eval::truthy(&a[0]) && crate::eval::truthy(&a[1])))
+}
+pub fn or_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    Ok(Value::Logic(crate::eval::truthy(&a[0]) || crate::eval::truthy(&a[1])))
+}
+pub fn length_pub(a: &Value) -> Res<Value> {
+    let mut ev = Eval::new();
+    n_length(&mut ev, vec![a.clone()])
+}
+pub fn pick_pub(series: &Value, index: Value) -> Value {
+    let mut ev = Eval::new();
+    n_pick(&mut ev, vec![series.clone(), index]).unwrap_or(Value::None)
+}
+pub fn reduce_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let v = a.into_iter().next().unwrap_or(Value::None);
+    if let Value::Block(b) = &v {
+        let inner = b.borrow().clone();
+        let mut out = Vec::with_capacity(inner.len());
+        for x in &inner {
+            out.push(crate::eval::eval_value_pub(ev, x)?);
+        }
+        return Ok(Value::block(out));
+    }
+    crate::eval::eval_value_pub(ev, &v)
+}
+
+pub fn abs_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_abs(ev, a)
+}
+pub fn copy_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    n_copy(ev, a)
+}
+pub fn difference_pub(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
+    let b = match &a[0] {
+        Value::Block(b) => b.borrow().clone(),
+        _ => return Err(Error::new("difference needs blocks")),
+    };
+    let c = match &a[1] {
+        Value::Block(b) => b.borrow().clone(),
+        _ => return Err(Error::new("difference needs blocks")),
+    };
+    let out: Vec<Value> = b
+        .iter()
+        .filter(|v| !c.iter().any(|w| values_equal(v, w)))
+        .cloned()
+        .collect();
+    Ok(Value::block(out))
 }
