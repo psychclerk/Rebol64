@@ -369,13 +369,30 @@ fn run_window(ev: &mut Eval, pane: &Value) -> Res<Value> {
         }
     }
     let win_size = egui::vec2(extent.0 as f32, extent.1 as f32);
+    let title = ev
+        .global
+        .get("system")
+        .and_then(|s| match s {
+            Value::Object(o) => o.borrow().get("script").cloned(),
+            _ => None,
+        })
+        .and_then(|sc| match &sc {
+            Value::Object(o) => o.borrow().get("title").cloned(),
+            _ => None,
+        })
+        .map(|t| crate::format::form(&t))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Rebol64".to_string());
     let app = ViewApp {
         ev: std::rc::Rc::new(std::cell::RefCell::new(Eval::new())),
         faces,
         event_funcs: ev.event_funcs.clone(),
+        status: String::new(),
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(win_size),
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(win_size),
         ..Default::default()
     };
     match eframe::run_native("Rebol64", options, Box::new(|_cc| Ok(Box::new(app)))) {
@@ -389,6 +406,7 @@ struct ViewApp {
     ev: Rc<RefCell<Eval>>,
     faces: Vec<Value>,
     event_funcs: Vec<Value>,
+    status: String,
 }
 
 #[cfg(feature = "gui")]
@@ -424,6 +442,7 @@ impl ViewApp {
             let _ = crate::eval::eval_series(&mut ev, &inner);
             let out = std::mem::take(&mut ev.out);
             if !out.is_empty() {
+                self.status = out.trim_end().to_string();
                 print!("{out}");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
@@ -484,11 +503,10 @@ impl eframe::App for ViewApp {
                 Some(Value::Pair(w, h)) => (*w as f32, *h as f32),
                 _ => default_size,
             };
+            let fallback = ui.visuals().text_color();
             let rich = |t: &str| {
                 let mut r = egui::RichText::new(t);
-                if let Some(c) = color {
-                    r = r.color(c);
-                }
+                r = r.color(color.unwrap_or(fallback));
                 r
             };
             let origin = ui.next_widget_position() + egui::vec2(ox, oy);
@@ -574,5 +592,11 @@ impl eframe::App for ViewApp {
             }
         }
         ui.allocate_space(egui::vec2(0.0, 600.0));
+        if !self.status.is_empty() {
+            let status = self.status.clone();
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.label(egui::RichText::new(format!("> {status}")).color(egui::Color32::from_rgb(255, 220, 120)));
+            });
+        }
     }
 }
