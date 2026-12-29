@@ -142,6 +142,7 @@ pub enum Value {
     Native(Rc<Native>),
     Object(Rc<RefCell<HashMap<String, Value>>>),
     Error(Rc<ErrorV>),
+    Charset(Rc<Vec<(char, char)>>),
 }
 
 impl Value {
