@@ -42,17 +42,32 @@ fn set_facet(face: &Value, key: &str, v: Value) {
 }
 
 fn is_directive(w: &str) -> bool {
-    matches!(w, "return" | "across" | "back" | "space" | "pad" | "at" | "origin" | "size")
+    matches!(w, "return" | "across" | "below" | "back" | "space" | "pad" | "at" | "origin" | "size")
 }
 
 pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
+    // VID-faithful flow layout: default direction is "below" (faces stack in
+    // a column); `across` switches the current container to a horizontal row;
+    // `return` starts a new column (below mode) or a new row at the origin x
+    // (across mode); `at`/`origin` set absolute positions; `space` sets the
+    // gap. A set-word before a style binds the face to that word.
     let mut faces: Vec<Value> = Vec::new();
     let mut i = 0;
-    let mut cursor = (0i64, 0i64);
+    let mut origin = (20i64, 20i64);
+    let mut space = (8i64, 8i64);
+    let mut cursor = origin;
     let mut horizontal = false;
+    let mut col_x = origin.0;
+    let mut col_w = 0i64;
+    let mut row_y = origin.1;
     let mut row_h = 0i64;
-    let line_h = 24i64;
+    let mut pending_name: Option<String> = None;
     while i < spec.len() {
+        if let Value::SetWord(w) = &spec[i] {
+            pending_name = Some(w.to_string());
+            i += 1;
+            continue;
+        }
         let style = match &spec[i] {
             Value::Word(w) => Some(w.to_string()),
             Value::LitWord(w) => Some(w.to_string()),
@@ -64,15 +79,34 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                 let sl = s.to_lowercase();
                 match sl.as_str() {
                     "size" => {
-                        if matches!(spec.get(i + 1), Some(Value::Pair(_, _))) {
+                        if let Some(Value::Pair(w, h)) = spec.get(i + 1) {
+                            if faces.is_empty() {
+                                PANE_SIZE.with(|p| p.set(Some((*w, *h))));
+                            }
                             i += 2;
                         } else {
                             i += 1;
                         }
                     }
-                    "at" | "origin" => {
+                    "at" => {
                         if let Some(Value::Pair(x, y)) = spec.get(i + 1) {
                             cursor = (*x, *y);
+                            col_x = *x;
+                            col_w = 0;
+                            row_y = *y;
+                            row_h = 0;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    "origin" => {
+                        if let Some(Value::Pair(x, y)) = spec.get(i + 1) {
+                            origin = (*x, *y);
+                            cursor = origin;
+                            col_x = *x;
+                            col_w = 0;
+                            row_y = *y;
                             row_h = 0;
                             i += 2;
                         } else {
@@ -81,21 +115,34 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                     }
                     "space" => {
                         if let Some(Value::Pair(x, y)) = spec.get(i + 1) {
-                            cursor.0 += x;
-                            cursor.1 += y;
+                            space = (*x, *y);
                             i += 2;
                         } else {
                             i += 1;
                         }
                     }
                     "return" => {
-                        cursor = (0, cursor.1 + row_h.max(line_h));
-                        row_h = 0;
-                        horizontal = false;
+                        if horizontal {
+                            cursor = (origin.0, row_y + row_h + space.1);
+                            row_h = 0;
+                            row_y = cursor.1;
+                        } else {
+                            col_x = col_x + col_w + space.0;
+                            cursor = (col_x, origin.1);
+                            col_w = 0;
+                        }
                         i += 1;
                     }
                     "across" => {
                         horizontal = true;
+                        row_y = cursor.1;
+                        row_h = 0;
+                        i += 1;
+                    }
+                    "below" => {
+                        horizontal = false;
+                        col_x = cursor.0;
+                        col_w = 0;
                         i += 1;
                     }
                     _ => {
@@ -117,7 +164,8 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
         let face = make_face(&style.to_lowercase());
         set_facet(&face, "offset", Value::Pair(cursor.0, cursor.1));
         let mut action: Option<Value> = None;
-        let mut fsize = (80i64, line_h);
+        let mut fsize = default_size(&style);
+        let mut explicit_size = false;
         while i < spec.len() {
             match &spec[i] {
                 Value::String(t) => {
@@ -127,6 +175,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                 Value::Pair(w, h) => {
                     set_facet(&face, "size", Value::Pair(*w, *h));
                     fsize = (*w, *h);
+                    explicit_size = true;
                     i += 1;
                 }
                 Value::Block(b) => {
@@ -138,6 +187,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                     if let Value::Image(im) = &spec[i] {
                         let im = im.borrow();
                         fsize = (im.width as i64, im.height as i64);
+                        explicit_size = true;
                     }
                     i += 1;
                 }
@@ -175,6 +225,7 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
                             if key == "size" {
                                 if let Value::Pair(w2, h2) = &v {
                                     fsize = (*w2, *h2);
+                                    explicit_size = true;
                                 }
                             }
                             set_facet(&face, key, v);
@@ -190,23 +241,60 @@ pub fn layout(ev: &mut Eval, spec: &[Value]) -> Res<Value> {
         if let Some(a) = action {
             set_facet(&face, "action", a);
         }
-        if style.to_lowercase() == "text-list" || style.to_lowercase() == "drop-list" {
-            if let Value::Object(o) = &face {
-                if let Some(Value::Block(d)) = o.borrow().get("data") {
-                    let rows = d.borrow().len() as i64;
-                    fsize.1 = fsize.1.max(rows * 20);
+        let sl = style.to_lowercase();
+        if !explicit_size {
+            if sl == "text-list" || sl == "drop-list" {
+                if let Value::Object(o) = &face {
+                    if let Some(Value::Block(d)) = o.borrow().get("data") {
+                        let rows = d.borrow().len() as i64;
+                        fsize.1 = (rows * 20).max(fsize.1);
+                    }
+                }
+            }
+            if sl == "text" || sl == "label" || sl.starts_with('h') {
+                if let Value::Object(o) = &face {
+                    if let Some(Value::String(t)) = o.borrow().get("text") {
+                        let w = t.borrow().chars().count() as i64 * 8 + 8;
+                        fsize.0 = fsize.0.max(w);
+                    }
                 }
             }
         }
+        set_facet(&face, "size", Value::Pair(fsize.0, fsize.1));
         if horizontal {
-            cursor.0 += fsize.0 + 4;
             row_h = row_h.max(fsize.1);
+            cursor.0 += fsize.0 + space.0;
         } else {
-            cursor.1 += fsize.1.max(line_h);
+            col_w = col_w.max(fsize.0);
+            cursor.1 += fsize.1 + space.1;
+        }
+        if let Some(name) = pending_name.take() {
+            ev.set_word(&name, face.clone());
         }
         faces.push(face);
     }
     Ok(Value::block(faces))
+}
+
+fn default_size(style: &str) -> (i64, i64) {
+    match style.to_lowercase().as_str() {
+        "h1" => (300, 34),
+        "h2" => (260, 30),
+        "h3" => (220, 26),
+        "h4" => (200, 24),
+        "area" => (200, 100),
+        "text-list" | "drop-list" => (120, 100),
+        "image" | "box" | "panel" => (24, 24),
+        _ => (80, 24),
+    }
+}
+
+thread_local! {
+    static PANE_SIZE: std::cell::Cell<Option<(i64, i64)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn take_pane_size() -> Option<(i64, i64)> {
+    PANE_SIZE.with(|p| p.take())
 }
 
 fn solid_image(w: u32, h: u32, r: u8, g: u8, b: u8) -> Value {

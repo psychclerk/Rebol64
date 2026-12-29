@@ -379,10 +379,11 @@ fn make_control(
         if let Some(Value::Block(d)) = face_facet(face, "data") {
             for item in d.borrow().iter() {
                 let s = crate::format::form(item);
+                let ws = WString::from_str(&s);
                 let _ = ctrl.SendMessage(WndMsg::new(
                     unsafe { co::WM::from_raw(LB_ADDSTRING as u32) },
                     0,
-                    s.as_ptr() as isize,
+                    ws.as_ptr() as isize,
                 ));
             }
         }
@@ -418,8 +419,10 @@ fn run_app_inner(faces: &[Value], title: &str) -> Res<Value> {
         .map_err(|e| Error::new(format!("GetModuleHandle failed: {e}")))?;
     let atom = register_class(&hinst)?;
 
-    let mut cw = 320i32;
-    let mut ch = 200i32;
+    let (mut cw, mut ch) = match crate::view::take_pane_size() {
+        Some((w, h)) => (w as i32, h as i32),
+        None => (320, 200),
+    };
     for f in faces {
         let (x, y) = facet_pair(f, "offset", (0, 0));
         let (w, h) = facet_pair(f, "size", (80, 24));
