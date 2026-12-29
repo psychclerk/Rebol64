@@ -492,6 +492,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::File(_) => "file!",
         Value::Tag(_) => "tag!",
         Value::Binary(_) => "binary!",
+        Value::Tuple(_) => "tuple!",
         Value::Function(_) => "function!",
         Value::Native(_) => "native!",
         Value::Object(_) => "object!",
@@ -540,7 +541,7 @@ fn n_in(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
     match (&a[0], &a[1]) {
         (Value::Object(o), Value::LitWord(w)) => {
             let _ = ev;
-            if o.borrow().contains_key(w.as_ref()) {
+            if o.borrow().contains_key(&crate::eval::norm(w)) {
                 Ok(Value::Path(Rc::new(vec![
                     crate::value::PathElem::Word(Rc::from("self")),
                     crate::value::PathElem::Word(w.clone()),
@@ -566,6 +567,7 @@ fn n_random(ev: &mut Eval, a: Vec<Value>) -> Res<Value> {
             .rotate_left(13));
     match &a[0] {
         Value::Integer(n) if *n > 0 => Ok(Value::Integer(1 + (nanos % *n as u64) as i64)),
+        Value::Decimal(f) if *f > 0.0 => Ok(Value::Decimal(1.0 + (nanos as f64 / u64::MAX as f64) * f)),
         Value::Block(b) => {
             let b = b.borrow();
             if b.is_empty() {
@@ -1089,7 +1091,7 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "keep");
     special!(ev, "parse");
     special!(ev, "charset");
-    special!(ev, "REBOL");
+    special!(ev, "rebol");
     special!(ev, "comment");
     special!(ev, "??");
     special!(ev, "layout");
@@ -1097,6 +1099,15 @@ pub fn register(ev: &mut Eval) {
     special!(ev, "unview");
     special!(ev, "forever");
     special!(ev, "rejoin");
+    special!(ev, "context");
+    simple!(ev, "to-file", None, a1(), |ev, a| {
+        let _ = ev;
+        Ok(Value::File(Rc::from(crate::format::form(&a[0]).as_str())))
+    });
+    simple!(ev, "to-url", None, a1(), |ev, a| {
+        let _ = ev;
+        Ok(Value::Url(Rc::from(crate::format::form(&a[0]).as_str())))
+    });
 
     simple!(ev, "repend", None, vec![ArgSpec::eval("series"), ArgSpec::eval("value")], n_repend);
     simple!(ev, "join", None, a2(), n_join);

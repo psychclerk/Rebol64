@@ -28,6 +28,11 @@ pub fn mold(v: &Value) -> String {
         Value::Url(s) => s.to_string(),
         Value::File(s) => format!("%{s}"),
         Value::Tag(s) => format!("<{s}>"),
+        Value::Tuple(t) => t
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join("."),
         Value::Binary(b) => {
             let hex: String = b.borrow().iter().map(|byte| format!("{byte:02X}")).collect();
             format!("#{{{hex}}}")

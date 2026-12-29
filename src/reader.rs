@@ -92,6 +92,7 @@ impl Reader {
     fn read_value(&mut self) -> Result<Value, String> {
         match self.peek() {
             Some('"') => self.read_string(),
+            Some('{') => self.read_braced_string(),
             Some('\'') => {
                 self.pos += 1;
                 self.skip_ws();
@@ -237,6 +238,33 @@ impl Reader {
         }
     }
 
+    fn read_braced_string(&mut self) -> Result<Value, String> {
+        self.pos += 1;
+        let mut s = String::new();
+        let mut depth = 1;
+        while let Some(c) = self.bump() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    s.push(c);
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(Value::String(Rc::new(RefCell::new(s))));
+                    }
+                    s.push(c);
+                }
+                '^' if depth == 1 => match self.bump() {
+                    None => return Err("Unterminated string escape".to_string()),
+                    Some(e) => s.push(unescape(e, &mut *self)?),
+                },
+                c => s.push(c),
+            }
+        }
+        Err("Unterminated braced string".to_string())
+    }
+
     fn read_hash(&mut self) -> Result<Value, String> {
         self.pos += 1;
         match self.peek() {
@@ -295,12 +323,13 @@ fn unescape(e: char, r: &mut Reader) -> Result<char, String> {
         '-' => '\t',
         '"' => '"',
         '^' => '^',
-        '(' => {
+        '(' | '{' => {
+            let close = if e == '(' { ')' } else { '}' };
             let mut hex = String::new();
             loop {
                 match r.bump() {
                     None => return Err("Unterminated ^( escape".to_string()),
-                    Some(')') => break,
+                    Some(c) if c == close => break,
                     Some(c) => hex.push(c),
                 }
             }
@@ -370,6 +399,13 @@ pub fn classify_atom(w: &str) -> Option<Value> {
     }
     if w.contains("://") {
         return Some(Value::Url(Rc::from(w)));
+    }
+    let dots = w.chars().filter(|c| *c == '.').count();
+    if dots >= 2 && w.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+        let parts: Option<Vec<i64>> = w.split('.').map(|p| p.parse::<i64>().ok()).collect();
+        if let Some(parts) = parts {
+            return Some(Value::Tuple(Rc::new(parts)));
+        }
     }
     if let Ok(i) = w.parse::<i64>() {
         return Some(Value::Integer(i));

@@ -39,19 +39,21 @@ impl Eval {
     }
 
     pub fn lookup(&self, name: &str) -> Option<Value> {
+        let key = norm(name);
         for frame in self.frames.iter().rev() {
-            if let Some(v) = frame.get(name) {
+            if let Some(v) = frame.get(&key) {
                 return Some(v.clone());
             }
         }
-        self.global.get(name).cloned()
+        self.global.get(&key).cloned()
     }
 
     pub fn set_word(&mut self, name: &str, v: Value) {
+        let key = norm(name);
         if let Some(frame) = self.frames.last_mut() {
-            frame.insert(name.to_string(), v);
+            frame.insert(key, v);
         } else {
-            self.global.insert(name.to_string(), v);
+            self.global.insert(key, v);
         }
     }
 
@@ -67,6 +69,10 @@ impl Eval {
 pub fn run(src: &str, ev: &mut Eval) -> Res<Value> {
     let vals = reader::load(src).map_err(Error::new)?;
     eval_series(ev, &vals)
+}
+
+pub fn norm(s: &str) -> String {
+    s.to_lowercase()
 }
 
 pub fn truthy(v: &Value) -> bool {
@@ -275,7 +281,7 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                             let preset: Vec<String> = elems[1..]
                                 .iter()
                                 .map(|e| match e {
-                                    PathElem::Word(r) => r.to_string(),
+                                    PathElem::Word(r) => norm(r),
                                     _ => String::new(),
                                 })
                                 .collect();
@@ -288,7 +294,7 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                             let preset: Vec<String> = elems[1..]
                                 .iter()
                                 .map(|e| match e {
-                                    PathElem::Word(r) => r.to_string(),
+                                    PathElem::Word(r) => norm(r),
                                     _ => String::new(),
                                 })
                                 .collect();
@@ -301,7 +307,7 @@ fn parse_primary(ev: &mut Eval, vals: &[Value], pos: &mut usize) -> Res<Value> {
                             let preset: Vec<String> = elems[1..]
                                 .iter()
                                 .map(|e| match e {
-                                    PathElem::Word(r) => r.to_string(),
+                                    PathElem::Word(r) => norm(r),
                                     _ => String::new(),
                                 })
                                 .collect();
@@ -349,7 +355,7 @@ fn gather_args_with(
     let mut enabled: Vec<String> = preset;
     while i < vals.len() {
         if let Value::Refinement(r) = &vals[i] {
-            enabled.push(r.to_string());
+            enabled.push(norm(r));
             i += 1;
         } else {
             break;
@@ -358,7 +364,7 @@ fn gather_args_with(
     let mut args = Vec::new();
     for arg in spec {
         if let Some(r) = &arg.refinement {
-            if !enabled.iter().any(|e| e == r.as_ref()) {
+            if !enabled.iter().any(|e| e == &norm(r)) {
                 args.push(Value::None);
                 continue;
             }
@@ -404,15 +410,15 @@ fn apply_func(ev: &mut Eval, f: &Rc<Func>, args: Vec<Value>, enabled: Vec<String
     let mut frame: HashMap<String, Value> = HashMap::new();
     for r in &f.refinements {
         frame.insert(
-            r.to_string(),
-            Value::Logic(enabled.iter().any(|e| e == r.as_ref())),
+            norm(r),
+            Value::Logic(enabled.iter().any(|e| norm(e) == norm(r))),
         );
     }
     for (arg, v) in f.spec.iter().zip(args.into_iter()) {
-        frame.insert(arg.name.to_string(), v);
+        frame.insert(norm(&arg.name), v);
     }
     for local in &f.locals {
-        frame.insert(local.to_string(), Value::Unset);
+        frame.insert(norm(local), Value::Unset);
     }
     ev.frames.push(frame);
     let body = f.body.borrow().clone();
@@ -436,7 +442,7 @@ pub fn eval_path(ev: &mut Eval, elems: &[PathElem]) -> Res<Value> {
         cur = match (&cur, e) {
             (Value::Object(o), PathElem::Word(w)) => o
                 .borrow()
-                .get(w.as_ref())
+                .get(&norm(w))
                 .cloned()
                 .ok_or_else(|| Error::new(format!("object has no field {w}")))?,
             (Value::Block(b), PathElem::Integer(i)) => {
@@ -489,7 +495,7 @@ fn set_path(ev: &mut Eval, elems: &[PathElem], v: Value) -> Res<()> {
         cur = match (&cur, e) {
             (Value::Object(o), PathElem::Word(w)) => o
                 .borrow()
-                .get(w.as_ref())
+                .get(&norm(w))
                 .cloned()
                 .ok_or_else(|| Error::new(format!("object has no field {w}")))?,
             (Value::Block(b), PathElem::Integer(i)) => {
@@ -504,7 +510,7 @@ fn set_path(ev: &mut Eval, elems: &[PathElem], v: Value) -> Res<()> {
     }
     match (&cur, last) {
         (Value::Object(o), PathElem::Word(w)) => {
-            o.borrow_mut().insert(w.to_string(), v);
+            o.borrow_mut().insert(norm(w), v);
             Ok(())
         }
         (Value::Block(b), PathElem::Integer(i)) => {
@@ -535,8 +541,8 @@ fn parse_func_spec(spec_block: &[Value]) -> Res<(Vec<ArgSpec>, Vec<Rc<str>>, Vec
             }
             Value::Refinement(r) => {
                 local_mode = false;
-                refinements.push(r.clone());
-                current_ref = Some(r.clone());
+                refinements.push(Rc::from(norm(r).as_str()));
+                current_ref = Some(Rc::from(norm(r).as_str()));
             }
             Value::Word(w) => {
                 if local_mode {
@@ -867,6 +873,23 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 body: body_b,
             })))
         }
+        "context" => {
+            let spec_b = raw_block_arg(vals, pos, "context")?;
+            let inner = spec_b.borrow().clone();
+            let mut obj: HashMap<String, Value> = HashMap::new();
+            let mut i = 0;
+            while i < inner.len() {
+                if let Value::SetWord(w) = &inner[i] {
+                    let mut p = i + 1;
+                    let val = parse_expr(ev, &inner, &mut p, 0)?;
+                    obj.insert(norm(w), val);
+                    i = p;
+                } else {
+                    i += 1;
+                }
+            }
+            Ok(Value::Object(Rc::new(RefCell::new(obj))))
+        }
         "make" | "object" => {
             let type_word = match vals.get(*pos) {
                 Some(Value::Word(w)) => w.to_string(),
@@ -892,7 +915,7 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             let mut obj: HashMap<String, Value> = HashMap::new();
             for v in &inner {
                 if let Value::SetWord(w) = v {
-                    obj.insert(w.to_string(), Value::Unset);
+                    obj.insert(norm(w), Value::Unset);
                 }
             }
             let mut i = 0;
@@ -900,7 +923,7 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 if let Value::SetWord(w) = &inner[i] {
                     let mut p = i + 1;
                     let val = parse_expr(ev, &inner, &mut p, 0)?;
-                    obj.insert(w.to_string(), val);
+                    obj.insert(norm(w), val);
                     i = p;
                 } else {
                     i += 1;
@@ -1007,19 +1030,18 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             let series = parse_arg(ev, vals, pos)?;
             let input = crate::parse::to_input(&series)?;
             if let Some(Value::String(delim)) = vals.get(*pos) {
-                let delim: Vec<Value> = delim.borrow().chars().map(Value::Char).collect();
+                let delims: Vec<char> = delim.borrow().chars().collect();
                 let mut parts: Vec<Value> = Vec::new();
                 let mut cur: Vec<Value> = Vec::new();
-                let mut i = 0;
-                while i < input.len() {
-                    if input[i..].starts_with(&delim) {
-                        parts.push(crate::parse::parse_segment(&cur));
-                        cur.clear();
-                        i += delim.len();
-                    } else {
-                        cur.push(input[i].clone());
-                        i += 1;
+                for v in &input {
+                    if let Value::Char(c) = v {
+                        if delims.contains(c) {
+                            parts.push(crate::parse::parse_segment(&cur));
+                            cur.clear();
+                            continue;
+                        }
                     }
+                    cur.push(v.clone());
                 }
                 parts.push(crate::parse::parse_segment(&cur));
                 *pos += 1;
@@ -1071,7 +1093,7 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             ev.out.push_str(&format!("{name}: {val}\n"));
             Ok(v)
         }
-        "REBOL" => {
+        "rebol" => {
             let header = raw_block_arg(vals, pos, "REBOL")?;
             let inner = header.borrow().clone();
             let mut obj: HashMap<String, Value> = HashMap::new();
@@ -1080,7 +1102,7 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
                 if let Value::SetWord(w) = &inner[i] {
                     let mut p = i + 1;
                     let val = parse_expr(ev, &inner, &mut p, 0)?;
-                    obj.insert(w.to_string(), val);
+                    obj.insert(norm(w), val);
                     i = p;
                 } else {
                     i += 1;
