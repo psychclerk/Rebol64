@@ -111,8 +111,8 @@ fn crash_course_series() {
 }
 
 #[test]
-fn known_gaps_reported() {
-    assert!(err("alert \"x\"").contains("no value") || err("alert \"x\"").contains("unimplemented"));
+fn interactive_stubs() {
+    assert_eq!(out("alert \"hello\""), "hello\n");
 }
 
 #[test]
@@ -130,4 +130,13 @@ fn learn_rebol_pdf_snippets() {
     assert_eq!(out("probe parse \"a,b;c\" \",;\""), "[\"a\" \"b\" \"c\"]\n");
     assert_eq!(out("if 1 < 2 [print \"yes\"]"), "yes\n");
     assert_eq!(out("blk: [1 2 3] print length? blk print first blk print last blk"), "3\n1\n3\n");
+}
+
+#[test]
+fn for_loop() {
+    let o = out("for counter 1 10 1 [print counter]");
+    assert_eq!(o.lines().count(), 10);
+    assert_eq!(o.lines().next(), Some("1"));
+    let o2 = out("for i 10 1 -2 [print i]");
+    assert_eq!(o2.lines().collect::<Vec<_>>(), vec!["10", "8", "6", "4", "2"]);
 }

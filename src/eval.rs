@@ -724,6 +724,32 @@ fn dispatch_special_with(ev: &mut Eval, name: &str, vals: &[Value], pos: &mut us
             }
             Ok(Value::None)
         }
+        "for" => {
+            let var = match vals.get(*pos) {
+                Some(Value::Word(w)) => w.clone(),
+                _ => return Err(Error::new("for needs a word")),
+            };
+            *pos += 1;
+            let start = crate::eval::as_int(&parse_expr(ev, vals, pos, 0)?, "for")?;
+            let end = crate::eval::as_int(&parse_expr(ev, vals, pos, 0)?, "for")?;
+            let step = crate::eval::as_int(&parse_expr(ev, vals, pos, 0)?, "for")?;
+            let body = raw_block_arg(vals, pos, "for")?;
+            if step == 0 {
+                return Err(Error::new("for: step cannot be zero"));
+            }
+            let mut i = start;
+            while if step > 0 { i <= end } else { i >= end } {
+                ev.set_word(&var, Value::Integer(i));
+                let inner = body.borrow().clone();
+                eval_series(ev, &inner)?;
+                if ev.break_requested {
+                    ev.break_requested = false;
+                    break;
+                }
+                i += step;
+            }
+            Ok(Value::None)
+        }
         "repeat" => {
             let var = match vals.get(*pos) {
                 Some(Value::Word(w)) => w.clone(),
